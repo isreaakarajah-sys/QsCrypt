@@ -47,7 +47,7 @@ fn clamp_name(name: &str) -> String {
 }
 
 impl PublicIdentity {
-    fn body(&self) -> Vec<u8> {
+    pub(crate) fn body(&self) -> Vec<u8> {
         let name = self.name.as_bytes();
         let mut b = Vec::with_capacity(2 + name.len() + 32 + 32 + MLKEM_EK_LEN + 4);
         b.push(1);
@@ -73,7 +73,7 @@ impl PublicIdentity {
         PublicIdentity::from_body(&b)
     }
 
-    fn from_body(b: &[u8]) -> Result<PublicIdentity> {
+    pub(crate) fn from_body(b: &[u8]) -> Result<PublicIdentity> {
         let bad = || Error::invalid("damaged contact card");
         if b.len() < 6 || b[0] != 1 {
             return Err(bad());

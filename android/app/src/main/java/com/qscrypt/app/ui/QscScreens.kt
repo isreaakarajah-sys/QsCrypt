@@ -49,6 +49,9 @@ import com.qscrypt.app.Reply
 import com.qscrypt.app.Saf
 import com.qscrypt.app.humanSize
 import com.qscrypt.app.policyText
+import com.qscrypt.app.asRecipient
+import com.qscrypt.app.canOpenAsRecipient
+import com.qscrypt.app.pairedOf
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -76,7 +79,7 @@ fun dateText(seconds: Long): String = SimpleDateFormat("d MMMM yyyy، HH:mm", Lo
 fun policyTags(p: JSONObject?): List<Pair<String, TagKind>> = buildList {
     p ?: return@buildList
     if (p.optBoolean("signed")) add("موقّع" to TagKind.Mint)
-    p.optInt("recipients").takeIf { it > 0 }?.let { add("لـ $it من جهات الاتصال" to TagKind.Brass) }
+    (p.optInt("recipients") + p.optInt("shared")).takeIf { it > 0 }?.let { add("لـ $it من جهات الاتصال" to TagKind.Brass) }
     if (p.optBoolean("recovery")) add("مفتاح استرداد" to TagKind.Outline)
     if (p.optBoolean("openOnce")) add("مرة واحدة" to TagKind.Coral)
     if (p.has("offlineOnly")) add("بلا إنترنت" to TagKind.Coral)
@@ -132,6 +135,7 @@ fun QscEncryptScreen() {
         val sign = protection.sign && hasIdentity
         val wantRecovery = protection.recovery
         val cards = recipientCards(context, protection)
+        val chosen = protection.recipients.toList()
         val policy = protection.policy()
         val summary = protection.summary()
         var key = ""
@@ -170,7 +174,7 @@ fun QscEncryptScreen() {
                     }
                     val call = Call("qsc.encrypt").put("size", f.size).put("name", f.name)
                         .put("mtime", System.currentTimeMillis() / 1000).put("now", System.currentTimeMillis() / 1000)
-                        .put("policy", policy).put("recipients", cards)
+                        .put("policy", policy).put("recipients", cards).pairedOf(chosen)
                         .blob("password", if (pw.isNotEmpty()) pw.copyOf() else null)
                         .blob("recoveryKey", if (key.isNotEmpty()) key.toByteArray() else null)
                     if (duress != null) call.blob("duress", duress.copyOf())
@@ -279,9 +283,10 @@ fun QscDecryptScreen(uriString: String, name: String, size: Long) {
     var unreadable by remember { mutableStateOf(false) }
     val cancel = remember { AtomicBoolean(false) }
     val hasIdentity = remember { Identity.exists(context) }
+    val canOpen = remember { canOpenAsRecipient(context) }
     val fileId = policy?.optString("fileId").orEmpty()
     val burned = fileId.isNotEmpty() && Prefs.burned(fileId)
-    val recipients = policy?.optInt("recipients") ?: 0
+    val recipients = (policy?.optInt("recipients") ?: 0) + (policy?.optInt("shared") ?: 0)
 
     LaunchedEffect(uriString) {
         val r = withContext(Dispatchers.IO) { Saf.open(context, uri, "r")?.use { Call("qsc.inspect").fd("in", it.fd).run() } }
@@ -294,7 +299,7 @@ fun QscDecryptScreen(uriString: String, name: String, size: Long) {
         val id = policy?.optString("fileId").orEmpty()
         mode = when {
             FileKeys.has(context, id) -> "filekey"
-            (policy?.optInt("recipients") ?: 0) > 0 && hasIdentity && (policy?.optInt("passwordSlots") ?: 0) == 0 -> "identity"
+            ((policy?.optInt("recipients") ?: 0) + (policy?.optInt("shared") ?: 0)) > 0 && canOpen && (policy?.optInt("passwordSlots") ?: 0) == 0 -> "identity"
             else -> "password"
         }
     }
@@ -302,7 +307,7 @@ fun QscDecryptScreen(uriString: String, name: String, size: Long) {
     fun unlockCall(method: String): Call {
         val c = Call(method).put("unlock", mode).context()
         when (mode) {
-            "identity" -> c.blob("identity", Identity.secret(context))
+            "identity" -> c.asRecipient(context)
             "filekey" -> c.blob("fileKey", FileKeys.get(context, fileId))
             else -> c.blob("password", password.toByteArray(Charsets.UTF_8))
         }

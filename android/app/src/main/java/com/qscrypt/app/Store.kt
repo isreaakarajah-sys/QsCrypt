@@ -39,7 +39,12 @@ data class Container(
     }
 }
 
-/** A contact: someone's public QsCrypt card. */
+/**
+ * A contact: someone's public QsCrypt card (one device, or a linked group of
+ * devices). A contact added with a short code (see [PairKeys]) also has
+ * `pair`: the key this device shares with it, wrapped by the device key.
+ * Added on a device without a camera, it has no card at all, only that key.
+ */
 data class Contact(
     val name: String,
     val card: String,
@@ -50,25 +55,31 @@ data class Contact(
     val added: Long,
     /** Every device's signing key, for a contact linked across devices (QSID2). */
     val signKeys: List<String> = emptyList(),
+    /** The key shared with this contact through a short code, wrapped by the device key. */
+    val pair: String = "",
 ) {
+    /** Added here with a short code from the friend's phone: reached through the shared key only. */
+    val pairOnly: Boolean get() = card.isEmpty()
+
     fun toJson(): JSONObject = JSONObject()
         .put("name", name).put("card", card).put("safety", safety).put("fingerprint", fingerprint)
         .put("signKey", signKey).put("verified", verified).put("added", added)
-        .put("signKeys", JSONArray(signKeys))
+        .put("signKeys", JSONArray(signKeys)).put("pair", pair)
 
     /** Whether a file signed with this key (hex) comes from this contact. */
-    fun signs(key: String): Boolean = signKey.equals(key, ignoreCase = true) || signKeys.any { it.equals(key, ignoreCase = true) }
+    fun signs(key: String): Boolean = key.isNotEmpty() && (signKey.equals(key, ignoreCase = true) || signKeys.any { it.equals(key, ignoreCase = true) })
 
     companion object {
         fun from(j: JSONObject) = Contact(
             name = j.getString("name"),
-            card = j.getString("card"),
+            card = j.optString("card"),
             safety = j.optString("safety"),
             fingerprint = j.optString("fingerprint"),
             signKey = j.optString("signKey"),
             verified = j.optBoolean("verified"),
             added = j.optLong("added"),
             signKeys = j.optJSONArray("signKeys")?.let { a -> (0 until a.length()).map { a.optString(it) } } ?: emptyList(),
+            pair = j.optString("pair"),
         )
     }
 }

@@ -352,7 +352,7 @@ fun ContactsPickerDialog(all: List<Contact>, chosen: SnapshotStateList<Contact>,
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(c.name, style = T.item)
-                            Text(c.safety, style = T.mono)
+                            Text(if (c.pairOnly) "أُضيف برمز قصير" else c.safety, style = T.mono)
                         }
                         if (c.verified) Tag("موثّق", TagKind.Brass)
                     }

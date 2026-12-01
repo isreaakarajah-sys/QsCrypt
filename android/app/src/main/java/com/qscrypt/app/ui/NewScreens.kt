@@ -60,6 +60,8 @@ import com.qscrypt.app.UsbDrives
 import com.qscrypt.app.UsbTarget
 import com.qscrypt.app.VolumeInfo
 import com.qscrypt.app.humanSize
+import com.qscrypt.app.asRecipient
+import com.qscrypt.app.pairedOf
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -270,7 +272,8 @@ private fun extensionFor(format: String) = when (format) {
 /** Cards of everyone who may open a QsCrypt file or container (and mine, if asked). */
 fun recipientCards(context: android.content.Context, p: Protection): JSONArray {
     val cards = JSONArray()
-    p.recipients.forEach { cards.put(it.card) }
+    // Contacts added here with a short code have no card: their shared key goes in (see pairedOf).
+    p.recipients.forEach { if (!it.pairOnly) cards.put(it.card) }
     if (p.recipients.isNotEmpty() && p.includeMe) com.qscrypt.app.Linked.myCard(context)?.let { cards.put(it) }
     return cards
 }
@@ -419,6 +422,7 @@ fun NewContainerScreen(format: String, usb: UsbTarget? = null) {
                     else -> {
                         call.blob("password", if (pw.isNotEmpty()) pw.copyOf() else null)
                             .put("recovery", protection.recovery).put("recipients", recipientCards(context, protection)).put("policy", protection.policy())
+                            .pairedOf(protection.recipients.toList())
                         if (protection.duress && protection.duressPassword.isNotEmpty()) call.blob("duress", protection.duressPassword.toByteArray(Charsets.UTF_8))
                     }
                 }
@@ -469,7 +473,7 @@ fun NewContainerScreen(format: String, usb: UsbTarget? = null) {
                 val call = Call("volume.open").put("readOnly", false).put("tz", tzMinutes()).put("format", engineFormat)
                     .put("pim", pimValue).put("prf", if (vc) prf else 0)
                 when {
-                    qs && pw.isEmpty() -> call.put("unlock", "identity").blob("identity", Identity.secret(context))
+                    qs && pw.isEmpty() -> call.asRecipient(context)
                     else -> call.put("unlock", "password").blob("password", pw.copyOf()).blob("keyfiles", if (vc) packKeyfiles(context, keyfiles) else null)
                 }
                 if (hidden) {

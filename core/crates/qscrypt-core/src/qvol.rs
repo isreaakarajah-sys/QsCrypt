@@ -159,6 +159,7 @@ mod tests {
             duress: Some(b"duress"),
             recovery: None,
             recipients: &recipients,
+            shared: &[[9u8; 32]],
             signer: None,
             policy: Policy { offline_only: Some(Action::Refuse), ..Policy::default() },
             params: Params { memory_kib: 64, iterations: 1, lanes: 1, chunk_size: 4096 },
@@ -180,6 +181,9 @@ mod tests {
         let mut out = Vec::new();
         fs.read_file("/a.txt", &mut out, &mut |_| true).unwrap();
         assert_eq!(out, b"inside");
+        // A contact paired by a short code opens it with the key the two devices share.
+        assert!(open(&b, view(), h.clone(), &Unlock::Contacts(None, &[[8u8; 32], [9u8; 32]]), true).unwrap().volume.is_some());
+        assert!(open(&b, view(), h.clone(), &Unlock::Shared(&[[8u8; 32]]), true).is_err());
         assert!(open(&b, view(), h.clone(), &Unlock::Password(b"duress"), true).unwrap().duress);
 
         // The first header damaged: the copy at the end still opens it.

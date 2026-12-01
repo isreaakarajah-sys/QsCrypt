@@ -24,6 +24,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,12 +64,17 @@ fun LinkScreen() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var linked by remember { mutableStateOf(Linked.group(context)) }
-    var offer by remember { mutableStateOf<String?>(null) }
-    var answer by remember { mutableStateOf<JSONObject?>(null) }
-    var waitingFinal by remember { mutableStateOf(false) }
+    // Where the linking stands survives the activity being recreated, which
+    // opening the camera can cause: all of it is public (QR texts, the 6-digit
+    // comparison code), no key.
+    var offer by rememberSaveable { mutableStateOf<String?>(null) }
+    var answerJson by rememberSaveable { mutableStateOf<String?>(null) }
+    val answer = answerJson?.let { runCatching { JSONObject(it) }.getOrNull() }
+    var waitingFinal by rememberSaveable { mutableStateOf(false) }
+    var scanning by rememberSaveable { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
-    var message by remember { mutableStateOf<String?>(null) }
-    var confirmUnlink by remember { mutableStateOf(false) }
+    var message by rememberSaveable { mutableStateOf<String?>(null) }
+    var confirmUnlink by rememberSaveable { mutableStateOf(false) }
     val hasIdentity = remember { Identity.exists(context) }
 
     fun handleScan(text: String?) {
@@ -84,7 +90,7 @@ fun LinkScreen() {
                 busy = false
                 if (r.ok) {
                     offer = t
-                    answer = r.json
+                    answerJson = r.json.toString()
                 } else {
                     message = r.error
                 }
@@ -116,7 +122,7 @@ fun LinkScreen() {
                     )
                     linked = Linked.group(context)
                     offer = null
-                    answer = null
+                    answerJson = null
                     waitingFinal = false
                     message = "تم الربط. بطاقتك الآن مشتركة بين الهاتف والحاسوب: أرسلها من جديد لجهات اتصالك ليشفّروا للجهازين معاً."
                 } else {
@@ -126,18 +132,21 @@ fun LinkScreen() {
         }
     }
 
+    // The phone's camera app, when the camera permission is refused here.
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
         if (ok) {
             scope.launch {
-                val text = withContext(Dispatchers.IO) { Qr.decode(context, cameraUri(context)) }
+                val text = withContext(Dispatchers.IO) { Qr.decode(context, cameraUri(context)).also { forgetCameraPhoto(context) } }
                 if (text == null) message = "لم يُقرأ رمز QR. اقترب من الشاشة وارفع سطوعها، وصوّر الرمز كاملاً." else handleScan(text)
             }
+        } else {
+            forgetCameraPhoto(context)
         }
     }
 
+    // Read live inside the app: nothing is saved and the app is not left.
     fun photograph() {
-        AppState.pickerOpen = true
-        runCatching { camera.launch(cameraUri(context)) }.onFailure { message = "لا يوجد تطبيق كاميرا." }
+        scanning = true
     }
 
     // Contacts for the PC: a QsCrypt file only the linked devices open, signed by this phone.
@@ -150,7 +159,8 @@ fun LinkScreen() {
                 val tmp = File(context.cacheDir, "contacts-out.json")
                 try {
                     val arr = JSONArray()
-                    Prefs.contacts().forEach { arr.put(it.toJson()) }
+                    // Keys shared through a short code stay on the device that made them.
+                    Prefs.contacts().filter { !it.pairOnly }.forEach { arr.put(it.toJson().apply { remove("pair") }) }
                     val body = JSONObject().put("type", "qscrypt-contacts").put("v", 1).put("contacts", arr).toString().toByteArray(Charsets.UTF_8)
                     tmp.writeBytes(body)
                     val now = System.currentTimeMillis() / 1000
@@ -287,7 +297,7 @@ fun LinkScreen() {
                 }
                 Gap(8.dp)
                 SecondaryButton("إلغاء", enabled = !busy) {
-                    answer = null
+                    answerJson = null
                     offer = null
                     waitingFinal = false
                 }
@@ -296,6 +306,23 @@ fun LinkScreen() {
         Gap(24.dp)
     }
 
+    if (scanning) {
+        QrScanner(
+            title = if (waitingFinal) "صوّر الرمز الأخير من الحاسوب" else "صوّر رمز الحاسوب",
+            hint = if (waitingFinal) "الرمز الذي ظهر على الحاسوب بعد تأكيد الرقم." else "على الحاسوب: جهات الاتصال ← ربط الهاتف ← «اعرض رمز الربط».",
+            accept = { it.trim().startsWith(if (waitingFinal) "QSLC1:" else "QSLA1:") },
+            onResult = { t ->
+                scanning = false
+                handleScan(t)
+            },
+            onDismiss = { scanning = false },
+            onSystemCamera = {
+                scanning = false
+                AppState.pickerOpen = true
+                runCatching { camera.launch(cameraUri(context)) }.onFailure { message = "لا يوجد تطبيق كاميرا." }
+            },
+        )
+    }
     message?.let { m ->
         QsAlert(title = "ربط الحاسوب", text = m, confirm = "حسناً", onConfirm = { message = null }, onDismiss = { message = null }, dismiss = null)
     }

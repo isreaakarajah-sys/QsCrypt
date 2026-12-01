@@ -28,3 +28,14 @@ desktop/build/DokanSetup.exe
 QS_ACTIVATION_PEPPER.txt
 QS_ACTIVATION_CODE.txt
 *.pepper-tmp
+
+# Signing passwords, the pepper and finished release files never go to GitHub
+QS_*.txt
+*.apk
+*.aab
+*.idsig
+# Licensed fonts in clear: only the sealed fonts.qsa and the free IBM Plex Mono belong here
+*.ttf
+*.otf
+!android/app/src/main/res/font/ibm_plex_mono_*.ttf
+!desktop/ui/fonts/plex-mono-*.ttf

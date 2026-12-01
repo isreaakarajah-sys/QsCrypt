@@ -25,7 +25,19 @@ object Backup {
             j.put("identity", Base64.encodeToString(s, Base64.NO_WRAP))
             s.fill(0)
         }
-        j.put("contacts", JSONArray().apply { Prefs.contacts().forEach { put(it.toJson()) } })
+        // Keys shared with paired contacts go in raw (the backup itself is encrypted):
+        // wrapped by this phone's device key they would not open on another phone.
+        j.put("contacts", JSONArray().apply {
+            Prefs.contacts().forEach { c ->
+                val o = c.toJson()
+                o.remove("pair")
+                PairKeys.open(c.pair)?.let { k ->
+                    o.put("pairKey", k.joinToString("") { "%02x".format(it) })
+                    k.fill(0)
+                }
+                put(o)
+            }
+        })
         j.put("vaults", JSONArray().apply { AppState.containers.forEach { put(it.toJson()) } })
         val keys = JSONObject()
         for (id in FileKeys.ids(context)) {
@@ -80,7 +92,12 @@ object Backup {
         val added = mutableListOf<Contact>()
         j.optJSONArray("contacts")?.let { arr ->
             for (i in 0 until arr.length()) {
-                val c = runCatching { Contact.from(arr.getJSONObject(i)) }.getOrNull() ?: continue
+                val o = runCatching { arr.getJSONObject(i) }.getOrNull() ?: continue
+                val read = runCatching { Contact.from(o) }.getOrNull() ?: continue
+                val raw = o.optString("pairKey").takeIf { it.length == 64 }?.chunked(2)?.mapNotNull { it.toIntOrNull(16)?.toByte() }?.toByteArray()
+                val c = read.copy(pair = if (raw != null && raw.size == 32) PairKeys.seal(raw) else "")
+                raw?.fill(0)
+                if (c.pairOnly && c.pair.isEmpty()) continue
                 if (have.none { it.fingerprint == c.fingerprint } && added.none { it.fingerprint == c.fingerprint }) added += c
             }
         }

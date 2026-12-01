@@ -19,6 +19,7 @@ pub mod identity;
 pub mod json;
 pub mod kdf;
 pub mod link;
+pub mod pair;
 pub mod part;
 pub mod stego;
 pub mod qsc;

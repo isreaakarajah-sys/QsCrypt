@@ -57,6 +57,8 @@ import com.qscrypt.app.UsbTarget
 import com.qscrypt.app.VolumeInfo
 import com.qscrypt.app.humanSize
 import com.qscrypt.app.policyText
+import com.qscrypt.app.canOpenAsRecipient
+import com.qscrypt.app.sharedKeys
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -119,7 +121,8 @@ fun UnlockScreen(container: Container, usb: UsbTarget? = null) {
     var hasRecipients by remember { mutableStateOf(false) }
     val inside = remember(container.uri) { Inside.of(container) }
     val uri = remember(container.uri) { if (usb == null && inside == null) Uri.parse(container.uri) else null }
-    val hasIdentity = remember { Identity.exists(context) }
+    // Our identity, or a key shared with a contact paired by a short code.
+    val hasIdentity = remember { canOpenAsRecipient(context) }
     val activity = context as? FragmentActivity
     // Favourites: the password sealed by a fingerprint-bound hardware key.
     val favKey = remember(container.uri) { stableKeyOf(container, usb) }
@@ -140,7 +143,7 @@ fun UnlockScreen(container: Container, usb: UsbTarget? = null) {
             val info = withContext(Dispatchers.IO) { Saf.open(context, uri, "r")?.use { Call("qsc.inspect").fd("in", it.fd).run() } }
             val p = info?.json?.optJSONObject("policy")
             fileId = p?.optString("fileId").orEmpty()
-            hasRecipients = (p?.optInt("recipients") ?: 0) > 0
+            hasRecipients = (p?.optInt("recipients") ?: 0) + (p?.optInt("shared") ?: 0) > 0
             if (FileKeys.has(context, fileId)) qsMode = "filekey"
             else if (hasRecipients && hasIdentity) qsMode = "identity"
         }
@@ -214,6 +217,7 @@ fun UnlockScreen(container: Container, usb: UsbTarget? = null) {
                         .put("unlock", if (kind == Kind.QsCrypt) qsMode else "password")
                         .blob("password", pw).blob("keyfiles", kf).blob("hiddenPassword", hpw).blob("hiddenKeyfiles", hkf)
                         .blob("identity", identity).blob("fileKey", fk)
+                        .apply { if (kind == Kind.QsCrypt && qsMode == "identity") sharedKeys() }
                         .context().run()
                 }
             }

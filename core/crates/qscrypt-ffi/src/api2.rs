@@ -19,7 +19,7 @@ use qscrypt_core::qsc::{self, Meta, Params};
 use qscrypt_core::qsc2::{self, Action, Context, Header, Policy, Unlock, Verdict};
 use qscrypt_core::qvol;
 use qscrypt_core::usb::{DriveInfo, UsbDisk};
-use qscrypt_core::util::{now_unix, Secret};
+use qscrypt_core::util::{now_unix, wipe, Secret};
 use qscrypt_core::vc::{self, keyfile, CipherChain, CreateOptions, Ea, EncVolume, Format, HiddenOptions, OpenOptions};
 use qscrypt_core::vhd;
 use qscrypt_core::{Error, Result};
@@ -188,6 +188,11 @@ fn hex(b: &[u8]) -> String {
 
 /// A contact card: a single identity (`QSID1:`) or a linked group (`QSID2:`).
 fn parse_card_json(text: &str) -> Result<String> {
+    card_obj(text).map(|o| o.end())
+}
+
+/// A contact card's fields (name, card, safety, fingerprint, signKey, signKeys, devices).
+pub(crate) fn card_obj(text: &str) -> Result<Obj> {
     if text.trim().starts_with(qscrypt_core::link::GROUP_PREFIX) {
         let g = qscrypt_core::link::Group::parse(backend(), text)?;
         let keys: Vec<String> = g.devices.iter().map(|d| format!("\"{}\"", hex(&d.ed25519))).collect();
@@ -199,8 +204,7 @@ fn parse_card_json(text: &str) -> Result<String> {
             .str("fingerprint", &hex(&g.fingerprint(backend())))
             .str("signKey", &hex(&g.devices[0].ed25519))
             .raw("signKeys", &format!("[{}]", keys.join(",")))
-            .uint("devices", g.devices.len() as u64)
-            .end());
+            .uint("devices", g.devices.len() as u64));
     }
     let p = PublicIdentity::parse_card(text)?;
     Ok(Obj::new()
@@ -211,8 +215,7 @@ fn parse_card_json(text: &str) -> Result<String> {
         .str("fingerprint", &hex(&p.fingerprint(backend())))
         .str("signKey", &hex(&p.ed25519))
         .raw("signKeys", &format!("[\"{}\"]", hex(&p.ed25519)))
-        .uint("devices", 1)
-        .end())
+        .uint("devices", 1))
 }
 
 fn public_json(p: &PublicIdentity) -> String {
@@ -224,6 +227,16 @@ fn public_json(p: &PublicIdentity) -> String {
         .str("fingerprint", &hex(&p.fingerprint(backend())))
         .str("signKey", &hex(&p.ed25519))
         .end()
+}
+
+/// Keys shared with contacts paired by a short code: `"shared": [blob, ...]`.
+pub(crate) fn shared_keys(c: &Call) -> Result<Vec<[u8; 32]>> {
+    let mut keys = Vec::new();
+    for v in c.args.get("shared").as_arr() {
+        let k: [u8; 32] = c.blob_at(v).and_then(|b| b.try_into().ok()).ok_or_else(|| Error::invalid("bad shared key"))?;
+        keys.push(k);
+    }
+    Ok(keys)
 }
 
 fn action_str(a: Action) -> &'static str {
@@ -242,6 +255,7 @@ fn policy_json(h: &Header) -> String {
         .uint("passwordSlots", h.password_slots as u64)
         .bool("recovery", h.has_recovery)
         .uint("recipients", h.recipients as u64)
+        .uint("shared", h.shared as u64)
         .bool("openOnce", p.open_once)
         .bool("autoOpen", p.auto_open);
     if let Some(a) = p.offline_only {
@@ -425,8 +439,18 @@ pub(crate) fn unlock_and<T>(c: &Call, f: impl FnOnce(&Unlock) -> Result<T>) -> R
             f(&Unlock::Recovery(&s))
         }
         "identity" => {
-            let id = identity(c)?;
-            f(&Unlock::Identity(&id))
+            // As one of the file's contacts: our identity, then the keys shared
+            // with contacts paired by a short code (either may be missing).
+            let shared = shared_keys(c)?;
+            if shared.is_empty() {
+                let id = identity(c)?;
+                return f(&Unlock::Identity(&id));
+            }
+            let id = c.blob("identity").map(SecretIdentity::from_bytes).transpose()?;
+            let r = f(&Unlock::Contacts(id.as_ref(), &shared));
+            let mut shared = shared;
+            shared.iter_mut().for_each(|k| wipe(k));
+            r
         }
         "filekey" => {
             let k: [u8; 32] = c.blob("fileKey").and_then(|b| b.try_into().ok()).ok_or_else(|| Error::invalid("bad file key"))?;
@@ -573,6 +597,7 @@ fn volume_create(c: &Call, progress: &mut dyn FnMut(u64, u64) -> bool) -> Result
         }
         "qscrypt" => {
             let (recipients, recovery) = qsc_recipients(c)?;
+            let shared = shared_keys(c)?;
             let pw = c.blob("password").map(Secret::from_slice);
             let duress = c.blob("duress").map(Secret::from_slice);
             let signer = None;
@@ -581,6 +606,7 @@ fn volume_create(c: &Call, progress: &mut dyn FnMut(u64, u64) -> bool) -> Result
                 duress: duress.as_deref(),
                 recovery: recovery.as_deref(),
                 recipients: &recipients,
+                shared: &shared,
                 signer,
                 policy: parse_policy(a.get("policy")),
                 params: Params::default(),
@@ -802,6 +828,7 @@ fn qsc_encrypt(c: &Call, progress: &mut dyn FnMut(u64, u64) -> bool) -> Result<S
     let _ = out_file.set_len(0);
     let mut output = BufWriter::with_capacity(1 << 20, out_file);
     let (recipients, recovery) = qsc_recipients(c)?;
+    let shared = shared_keys(c)?;
     let pw = c.blob("password").filter(|b| !b.is_empty()).map(Secret::from_slice);
     let duress = c.blob("duress").filter(|b| !b.is_empty()).map(Secret::from_slice);
     let signer = if a.get("sign").bool_or(false) { Some(identity(c)?) } else { None };
@@ -810,6 +837,7 @@ fn qsc_encrypt(c: &Call, progress: &mut dyn FnMut(u64, u64) -> bool) -> Result<S
         duress: duress.as_deref(),
         recovery: recovery.as_deref(),
         recipients: &recipients,
+        shared: &shared,
         signer: signer.as_ref(),
         policy: parse_policy(a.get("policy")),
         params: Params::default(),

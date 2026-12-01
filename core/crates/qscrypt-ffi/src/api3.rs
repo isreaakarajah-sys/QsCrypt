@@ -15,6 +15,7 @@ use qscrypt_core::fs::{self, CheckReport, FileSystem};
 use qscrypt_core::identity::PublicIdentity;
 use qscrypt_core::link;
 use qscrypt_core::json::{array, escape, Obj};
+use qscrypt_core::pair;
 use qscrypt_core::qsc::{Meta, Params};
 use qscrypt_core::qsc2::{self, Options, Policy, Verdict};
 use qscrypt_core::util::{base45_decode, base45_encode, wipe};
@@ -59,6 +60,9 @@ pub fn call(method: &str, c: &Call, progress: &mut dyn FnMut(u64, u64) -> bool) 
         "link.accept" => link_accept(c),
         "link.confirm" => link_confirm(c),
         "link.complete" => link_complete(c),
+        "pair.offer" => pair_offer(c),
+        "pair.accept" => pair_accept(c),
+        "pair.check" => pair_check(c),
         _ => return None,
     })
 }
@@ -68,6 +72,7 @@ pub fn call_bytes(method: &str, c: &Call) -> Option<Vec<u8>> {
     match method {
         "backup.seal" => backup_seal(c).ok(),
         "backup.open" => backup_open(c).ok(),
+        "pair.key" => pair_key(c).ok(),
         _ => None,
     }
 }
@@ -86,6 +91,7 @@ fn backup_seal(c: &Call) -> Result<Vec<u8>> {
         duress: None,
         recovery: None,
         recipients: &[],
+        shared: &[],
         signer: None,
         policy: Policy::default(),
         params: Params::default(),
@@ -835,6 +841,7 @@ fn bench(progress: &mut dyn FnMut(u64, u64) -> bool) -> Result<String> {
         duress: None,
         recovery: None,
         recipients: &[],
+        shared: &[],
         signer: None,
         policy: Policy::default(),
         params: Params { memory_kib: 64, iterations: 1, lanes: 1, ..Params::default() },
@@ -925,16 +932,18 @@ fn disguise_probe(c: &Call) -> Result<String> {
 
 // ------------------------------------------------------------ messages
 
-/// Seals a short text for contacts (their cards) and/or with a password, as
-/// "QSMSG1:" + base45 of a QsCrypt file: it fits one QR code.
+/// Seals a short text for contacts (their cards, or keys shared with contacts
+/// paired by a short code) and/or with a password, as "QSMSG1:" + base45 of a
+/// QsCrypt file: it fits one QR code. A shared key takes 76 bytes, a card 1196.
 fn msg_seal(c: &Call) -> Result<String> {
     let text = c.blob("text").unwrap_or(&[]);
     if text.is_empty() {
         return Err(Error::invalid("the message is empty"));
     }
     let recipients = api2::recipient_devices(c)?;
+    let shared = api2::shared_keys(c)?;
     let pw = c.blob("password").filter(|p| !p.is_empty());
-    if pw.is_none() && recipients.is_empty() {
+    if pw.is_none() && recipients.is_empty() && shared.is_empty() {
         return Err(Error::invalid("a password or a contact is needed"));
     }
     let signer = if c.args.get("sign").bool_or(false) { Some(api2::identity(c)?) } else { None };
@@ -943,6 +952,7 @@ fn msg_seal(c: &Call) -> Result<String> {
         duress: None,
         recovery: None,
         recipients: &recipients,
+        shared: &shared,
         signer: signer.as_ref(),
         policy: Policy::default(),
         params: Params { chunk_size: 4096, ..Params::default() },
@@ -1000,6 +1010,7 @@ fn msg_open(c: &Call) -> Result<String> {
         .str("text", &text)
         .bool("password", h.password_slots > 0)
         .uint("recipients", h.recipients as u64)
+        .uint("shared", h.shared as u64)
         .bool("signed", h.signed())
         .bool("signatureValid", d.signature_valid)
         .str("signer", &signer)
@@ -1008,6 +1019,48 @@ fn msg_open(c: &Call) -> Result<String> {
     let mut t = text.into_bytes();
     wipe(&mut t);
     Ok(json)
+}
+
+// ------------------------------------------------------------ adding a friend with a short code
+
+/// The QR code a device without a camera shows (see qscrypt_core::pair):
+/// `card` is the card it shares (its own, or its linked identity's).
+fn pair_offer(c: &Call) -> Result<String> {
+    let card = c.args.get("card").str_or("");
+    // The card must be this device's own, or a linked identity that includes it.
+    let me = api2::identity(c)?;
+    let mine = me.public.fingerprint(backend());
+    if !link::parse_any(backend(), card)?.1.iter().any(|d| d.fingerprint(backend()) == mine) {
+        return Err(Error::invalid("this card is not this device's"));
+    }
+    let offer = pair::Offer::new(backend(), card)?;
+    Ok(Obj::new().bool("ok", true).str("text", &offer.text()).end())
+}
+
+/// The phone read an offer: the other device's card, and a fresh code to
+/// type there. The key comes from `pair.key` with this code.
+fn pair_accept(c: &Call) -> Result<String> {
+    let offer = pair::Offer::parse(backend(), c.args.get("offer").str_or(""))?;
+    let code = offer.new_code(backend())?;
+    Ok(api2::card_obj(&offer.card)?.str("code", &code).end())
+}
+
+/// Whether a typed code belongs to this offer (fast; the key itself is slow).
+fn pair_check(c: &Call) -> Result<String> {
+    let offer = pair::Offer::parse(backend(), c.args.get("offer").str_or(""))?;
+    let typed = std::str::from_utf8(c.blob("code").unwrap_or(&[])).unwrap_or("").to_string();
+    if offer.parse_code(backend(), &typed).is_none() {
+        return Ok(Obj::new().bool("ok", false).str("code", "bad_code").str("message", "this is not the code of this pairing").end());
+    }
+    Ok(ok())
+}
+
+/// The key both devices share (Argon2id with 128 MiB: slow on purpose).
+fn pair_key(c: &Call) -> Result<Vec<u8>> {
+    let offer = pair::Offer::parse(backend(), c.args.get("offer").str_or(""))?;
+    let typed = std::str::from_utf8(c.blob("code").unwrap_or(&[])).map_err(|_| Error::invalid("bad code"))?.to_string();
+    let code = offer.parse_code(backend(), &typed).ok_or_else(|| Error::invalid("bad code"))?;
+    Ok(offer.key(backend(), &code)?.to_vec())
 }
 
 #[cfg(test)]
@@ -1271,6 +1324,61 @@ mod tests {
         let long = Secret::from_slice(&vec![b'x'; 3000]);
         let r = api2::call("msg.seal", "{\"text\":0,\"password\":1}", &[long, pw], &[], &mut |_, _| true);
         assert!(r.contains("too_long"), "{r}");
+    }
+
+    #[test]
+    fn adding_a_friend_with_a_short_code() {
+        let laptop = api2::call_bytes("id.generate", "{\"name\":\"Laptop\"}", &[], &[]).unwrap();
+        let phone = api2::call_bytes("id.generate", "{\"name\":\"Phone\"}", &[], &[]).unwrap();
+        // The laptop shows its offer.
+        let laptop_own = field(&api2::call("id.public", "{\"identity\":0}", &[Secret::from_slice(&laptop)], &[], &mut |_, _| true), "card").to_string();
+        let r = api2::call("pair.offer", &format!("{{\"card\":{},\"identity\":0}}", escape(&laptop_own)), &[Secret::from_slice(&phone)], &[], &mut |_, _| true);
+        assert!(r.contains("\"ok\":false"), "another device's card is refused: {r}");
+        let r = api2::call("pair.offer", &format!("{{\"card\":{},\"identity\":0}}", escape(&laptop_own)), &[Secret::from_slice(&laptop)], &[], &mut |_, _| true);
+        assert!(r.contains("\"ok\":true"), "{r}");
+        let offer = field(&r, "text").to_string();
+        assert!(offer.starts_with(pair::OFFER_PREFIX));
+        eprintln!("pairing QR code: {} characters", offer.len());
+        // The phone reads it: the laptop's card, and a code for the laptop.
+        let r = api2::call("pair.accept", &format!("{{\"offer\":{}}}", escape(&offer)), &[], &[], &mut |_, _| true);
+        assert!(r.contains("\"name\":\"Laptop\"") && r.contains("\"card\":\"QSID1:"), "{r}");
+        let code = field(&r, "code").to_string();
+        assert_eq!(code.len(), 9, "{r}");
+        let laptop_card = field(&r, "card").to_string();
+        let key_args = format!("{{\"offer\":{},\"code\":0}}", escape(&offer));
+        let on_phone = api2::call_bytes("pair.key", &key_args, &[Secret::from_slice(code.as_bytes())], &[]).unwrap();
+        assert_eq!(on_phone.len(), 32);
+        // Typed on the laptop, in lower case without the dash: the same key.
+        let typed = code.to_lowercase().replace('-', "");
+        let r = api2::call("pair.check", &key_args, &[Secret::from_slice(typed.as_bytes())], &[], &mut |_, _| true);
+        assert!(r.contains("\"ok\":true"), "{r}");
+        let on_laptop = api2::call_bytes("pair.key", &key_args, &[Secret::from_slice(typed.as_bytes())], &[]).unwrap();
+        assert_eq!(on_phone, on_laptop);
+        // A typo is caught before the slow key.
+        let mut wrong = code.clone().into_bytes();
+        wrong[0] = if wrong[0] == b'A' { b'B' } else { b'A' };
+        let r = api2::call("pair.check", &key_args, &[Secret::from_slice(&wrong)], &[], &mut |_, _| true);
+        assert!(r.contains("bad_code"), "{r}");
+        assert!(api2::call_bytes("pair.key", &key_args, &[Secret::from_slice(&wrong)], &[]).is_none());
+
+        // Laptop to phone, with the shared key only (76 bytes in the QR code, not 1196).
+        let text = Secret::from_slice("من الحاسوب".as_bytes());
+        let r = api2::call("msg.seal", "{\"text\":0,\"shared\":[1],\"sign\":true,\"identity\":2}", &[text.clone(), Secret::from_slice(&on_laptop), Secret::from_slice(&laptop)], &[], &mut |_, _| true);
+        assert!(r.contains("\"ok\":true"), "{r}");
+        let sealed = field(&r, "text").to_string();
+        eprintln!("message for a paired contact: {} bytes", field(&r, "bytes"));
+        let r = api2::call("msg.open", &format!("{{\"text\":{},\"unlock\":\"identity\",\"identity\":0,\"shared\":[1,2]}}", escape(&sealed)), &[Secret::from_slice(&phone), Secret::from_slice(&[7u8; 32]), Secret::from_slice(&on_phone)], &[], &mut |_, _| true);
+        assert!(r.contains("من الحاسوب") && r.contains("\"signatureValid\":true") && r.contains("\"shared\":1"), "{r}");
+        // Without an identity of its own, the shared key alone opens it.
+        let r = api2::call("msg.open", &format!("{{\"text\":{},\"unlock\":\"identity\",\"shared\":[0]}}", escape(&sealed)), &[Secret::from_slice(&on_phone)], &[], &mut |_, _| true);
+        assert!(r.contains("من الحاسوب"), "{r}");
+        let r = api2::call("msg.open", &format!("{{\"text\":{},\"unlock\":\"identity\",\"identity\":0}}", escape(&sealed)), &[Secret::from_slice(&phone)], &[], &mut |_, _| true);
+        assert!(r.contains("\"ok\":false"), "{r}");
+        // Phone to laptop: the card that came in the offer.
+        let r = api2::call("msg.seal", &format!("{{\"text\":0,\"recipients\":[{}]}}", escape(&laptop_card)), &[text.clone()], &[], &mut |_, _| true);
+        let sealed = field(&r, "text").to_string();
+        let r = api2::call("msg.open", &format!("{{\"text\":{},\"unlock\":\"identity\",\"identity\":0}}", escape(&sealed)), &[Secret::from_slice(&laptop)], &[], &mut |_, _| true);
+        assert!(r.contains("من الحاسوب"), "{r}");
     }
 
     #[test]

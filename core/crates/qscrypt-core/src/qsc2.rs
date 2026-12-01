@@ -26,6 +26,12 @@
 //! an ephemeral X25519 key and an ML-KEM-768 ciphertext; the wrapping key
 //! comes from both shared secrets, and nothing names the recipient.
 //!
+//! Slot types: 1 password, 2 recovery key, 3 recipient (a contact's card),
+//! 4 shared key: a key two devices derived when they were paired with a
+//! short code (see `pair`), for a device that has no camera to read a card.
+//! Like the others, it names no one. Readers skip slot types they do not
+//! know, so older versions still open such a file by its other slots.
+//!
 //! Data: like version 1 (AES-256-CTR, Twofish-256-CTR, XChaCha20-Poly1305
 //! per chunk), keyed from the file key. The plaintext stream is
 //! `meta block | data | [signer key 32 | Ed25519 signature 64]`; the
@@ -55,6 +61,7 @@ const KDF_ARGON2ID: u8 = 1;
 const SLOT_PASSWORD: u8 = 1;
 const SLOT_RECOVERY: u8 = 2;
 const SLOT_RECIPIENT: u8 = 3;
+const SLOT_SHARED: u8 = 4;
 const KIND_FILE_KEY: u8 = 1;
 const KIND_DURESS: u8 = 2;
 const WRAP_LEN: usize = 24 + 33 + 16;
@@ -194,6 +201,8 @@ pub struct Header {
     pub password_slots: usize,
     pub has_recovery: bool,
     pub recipients: usize,
+    /// Slots for keys shared with contacts paired by a short code.
+    pub shared: usize,
     chunk: u32,
     stream_len: u64,
     slots: Vec<(u8, Vec<u8>)>,
@@ -241,6 +250,11 @@ pub enum Unlock<'a> {
     /// The 32-character recovery key.
     Recovery(&'a str),
     Identity(&'a SecretIdentity),
+    /// Keys shared with contacts paired by a short code (see `pair`).
+    Shared(&'a [[u8; 32]]),
+    /// As one of the file's contacts: our identity (if we have one), then
+    /// the keys shared with paired contacts.
+    Contacts(Option<&'a SecretIdentity>, &'a [[u8; 32]]),
     /// Remembered by the app after a first opening ("auto-open").
     FileKey(&'a [u8; 32]),
 }
@@ -257,6 +271,8 @@ pub struct Options<'a> {
     /// A recovery key from `generate_recovery_key`.
     pub recovery: Option<&'a str>,
     pub recipients: &'a [PublicIdentity],
+    /// Keys shared with contacts paired by a short code (see `pair`).
+    pub shared: &'a [[u8; 32]],
     pub signer: Option<&'a SecretIdentity>,
     pub policy: Policy,
     pub params: Params,
@@ -369,7 +385,7 @@ fn recipient_info(file_id: &[u8], e: &[u8], ct: &[u8], r: &PublicIdentity, backe
 /// Builds a header (for files and containers). Returns it with its keys.
 pub(crate) fn build_header(backend: &dyn Backend, opts: &Options, flags: u16, chunk: u32, stream_len: u64, created: i64) -> Result<(Vec<u8>, Secret, [u8; 16])> {
     let p = opts.params;
-    if opts.password.is_none() && opts.recovery.is_none() && opts.recipients.is_empty() {
+    if opts.password.is_none() && opts.recovery.is_none() && opts.recipients.is_empty() && opts.shared.is_empty() {
         return Err(Error::invalid("a password, a recovery key or a contact is needed"));
     }
     if opts.password.is_some_and(|pw| pw.is_empty()) || (opts.duress.is_some() && opts.password.is_none()) {
@@ -443,6 +459,10 @@ pub(crate) fn build_header(backend: &dyn Backend, opts: &Options, flags: u16, ch
         body.extend(wrap(backend, &k, &slot_aad(&file_id, SLOT_RECIPIENT), KIND_FILE_KEY, &fk)?);
         slots.push((SLOT_RECIPIENT, body));
     }
+    for key in opts.shared {
+        let k = kek(backend, b"QsCrypt v2 shared slot", key, &file_id)?;
+        slots.push((SLOT_SHARED, wrap(backend, &k, &slot_aad(&file_id, SLOT_SHARED), KIND_FILE_KEY, &fk)?));
+    }
     // Random order (Fisher-Yates with system randomness).
     for i in (1..slots.len()).rev() {
         let mut r = [0u8; 4];
@@ -514,6 +534,7 @@ pub fn parse_header(raw: Vec<u8>) -> Result<Header> {
         password_slots: slots.iter().filter(|s| s.0 == SLOT_PASSWORD).count(),
         has_recovery: slots.iter().any(|s| s.0 == SLOT_RECOVERY),
         recipients: slots.iter().filter(|s| s.0 == SLOT_RECIPIENT).count(),
+        shared: slots.iter().filter(|s| s.0 == SLOT_SHARED).count(),
         chunk,
         stream_len: le64(&raw, 80),
         slots,
@@ -539,6 +560,44 @@ pub fn read_header(input: &mut dyn Read) -> Result<Header> {
     parse_header(raw)
 }
 
+/// Tries our identity on every recipient slot.
+fn open_recipient_slot(backend: &dyn Backend, h: &Header, id: &SecretIdentity) -> Result<Option<(u8, Secret)>> {
+    let aad = slot_aad(&h.file_id, SLOT_RECIPIENT);
+    for (_, body) in h.slots.iter().filter(|s| s.0 == SLOT_RECIPIENT) {
+        if body.len() != 32 + 1088 + WRAP_LEN {
+            continue;
+        }
+        let (epub, rest) = body.split_at(32);
+        let (ct, wrapped) = rest.split_at(1088);
+        let Ok(ss1) = backend.x25519(id.x25519_secret(), epub.try_into().unwrap()) else { continue };
+        let Ok(ss2) = backend.mlkem768_decapsulate(id.mlkem_secret(), ct) else { continue };
+        let mut ikm = ss1.to_vec();
+        ikm.extend_from_slice(&ss2);
+        let k = kek(backend, b"QsCrypt v2 recipient slot", &ikm, &recipient_info(&h.file_id, epub, ct, &id.public, backend))?;
+        crate::util::wipe(&mut ikm);
+        if let Some(r) = unwrap(backend, &k, &aad, wrapped) {
+            return Ok(Some(r));
+        }
+    }
+    Ok(None)
+}
+
+/// Tries every shared key on every shared-key slot (cheap: no stretching,
+/// the keys come out of Argon2id when the devices were paired).
+fn open_shared_slot(backend: &dyn Backend, h: &Header, keys: &[[u8; 32]]) -> Result<Option<(u8, Secret)>> {
+    if h.shared == 0 {
+        return Ok(None);
+    }
+    let aad = slot_aad(&h.file_id, SLOT_SHARED);
+    for key in keys {
+        let k = kek(backend, b"QsCrypt v2 shared slot", key, &h.file_id)?;
+        if let Some(r) = h.slots.iter().filter(|s| s.0 == SLOT_SHARED).find_map(|s| unwrap(backend, &k, &aad, &s.1)) {
+            return Ok(Some(r));
+        }
+    }
+    Ok(None)
+}
+
 /// Finds the file key. Errors: `WrongPassword` if nothing opens a slot,
 /// `Tampered` if a slot opens but the header MAC does not match.
 pub fn unlock(backend: &dyn Backend, h: &Header, how: &Unlock) -> Result<Unlocked> {
@@ -558,24 +617,14 @@ pub fn unlock(backend: &dyn Backend, h: &Header, how: &Unlock) -> Result<Unlocke
             let aad = slot_aad(&h.file_id, SLOT_RECOVERY);
             found = h.slots.iter().filter(|s| s.0 == SLOT_RECOVERY).find_map(|s| unwrap(backend, &k, &aad, &s.1));
         }
-        Unlock::Identity(id) => {
-            let aad = slot_aad(&h.file_id, SLOT_RECIPIENT);
-            for (_, body) in h.slots.iter().filter(|s| s.0 == SLOT_RECIPIENT) {
-                if body.len() != 32 + 1088 + WRAP_LEN {
-                    continue;
-                }
-                let (epub, rest) = body.split_at(32);
-                let (ct, wrapped) = rest.split_at(1088);
-                let Ok(ss1) = backend.x25519(id.x25519_secret(), epub.try_into().unwrap()) else { continue };
-                let Ok(ss2) = backend.mlkem768_decapsulate(id.mlkem_secret(), ct) else { continue };
-                let mut ikm = ss1.to_vec();
-                ikm.extend_from_slice(&ss2);
-                let k = kek(backend, b"QsCrypt v2 recipient slot", &ikm, &recipient_info(&h.file_id, epub, ct, &id.public, backend))?;
-                crate::util::wipe(&mut ikm);
-                if let Some(r) = unwrap(backend, &k, &aad, wrapped) {
-                    found = Some(r);
-                    break;
-                }
+        Unlock::Identity(id) => found = open_recipient_slot(backend, h, id)?,
+        Unlock::Shared(keys) => found = open_shared_slot(backend, h, keys)?,
+        Unlock::Contacts(id, keys) => {
+            if let Some(id) = id {
+                found = open_recipient_slot(backend, h, id)?;
+            }
+            if found.is_none() {
+                found = open_shared_slot(backend, h, keys)?;
             }
         }
         Unlock::FileKey(fk) => found = Some((KIND_FILE_KEY, Secret::from_slice(&fk[..]))),
@@ -848,7 +897,7 @@ mod tests {
     }
 
     fn opts<'a>(pw: Option<&'a [u8]>) -> Options<'a> {
-        Options { password: pw, duress: None, recovery: None, recipients: &[], signer: None, policy: Policy::default(), params: params() }
+        Options { password: pw, duress: None, recovery: None, recipients: &[], shared: &[], signer: None, policy: Policy::default(), params: params() }
     }
 
     fn enc(o: &Options, content: &[u8]) -> Vec<u8> {
@@ -894,7 +943,7 @@ mod tests {
         let rk = generate_recovery_key(&b).unwrap();
         assert_eq!(rk.len(), 39);
         let recipients = vec![bob.public.clone()];
-        let o = Options { password: Some(b"real"), duress: Some(b"panic"), recovery: Some(&rk), recipients: &recipients, signer: Some(&alice), policy: Policy::default(), params: params() };
+        let o = Options { password: Some(b"real"), duress: Some(b"panic"), recovery: Some(&rk), recipients: &recipients, shared: &[], signer: Some(&alice), policy: Policy::default(), params: params() };
         let content = vec![42u8; 10_000];
         let f = enc(&o, &content);
         let h = read_header(&mut &f[..]).unwrap();
@@ -910,12 +959,52 @@ mod tests {
         assert!(matches!(dec(&f, &Unlock::Identity(&eve)), Err(Error::WrongPassword)));
 
         // Contacts only: no password at all.
-        let o2 = Options { password: None, duress: None, recovery: None, recipients: &recipients, signer: None, policy: Policy::default(), params: params() };
+        let o2 = Options { password: None, duress: None, recovery: None, recipients: &recipients, shared: &[], signer: None, policy: Policy::default(), params: params() };
         let f2 = enc(&o2, b"for bob");
         assert!(matches!(dec(&f2, &Unlock::Password(b"real")), Err(Error::WrongPassword)));
         let (d2, out2, _) = dec(&f2, &Unlock::Identity(&bob)).unwrap();
         assert_eq!(out2, b"for bob");
         assert!(d2.signer.is_none());
+    }
+
+    #[test]
+    fn shared_key_slots() {
+        let b = RefBackend::with_fakes();
+        let alice = SecretIdentity::generate(&b, "Alice").unwrap();
+        let bob = SecretIdentity::generate(&b, "Bob").unwrap();
+        let (k1, k2, k3) = ([1u8; 32], [2u8; 32], [3u8; 32]);
+        let shared = [k1, k2];
+
+        // Shared keys only (a device paired by a short code): no password, no card.
+        let o = Options { password: None, duress: None, recovery: None, recipients: &[], shared: &shared, signer: Some(&alice), policy: Policy::default(), params: params() };
+        let f = enc(&o, b"from the laptop");
+        let h = read_header(&mut &f[..]).unwrap();
+        assert_eq!((h.password_slots, h.recipients, h.shared), (0, 0, 2));
+        assert_eq!(dec(&f, &Unlock::Shared(&[k3, k2])).unwrap().1, b"from the laptop");
+        assert_eq!(dec(&f, &Unlock::Shared(&[k1])).unwrap().1, b"from the laptop");
+        assert!(matches!(dec(&f, &Unlock::Shared(&[k3])), Err(Error::WrongPassword)));
+        assert!(matches!(dec(&f, &Unlock::Shared(&[])), Err(Error::WrongPassword)));
+        assert!(matches!(dec(&f, &Unlock::Identity(&bob)), Err(Error::WrongPassword)));
+        let (d, _, _) = dec(&f, &Unlock::Contacts(Some(&bob), &[k3, k1])).unwrap();
+        assert!(d.signature_valid, "signed by the sender's own identity");
+        assert_eq!(dec(&f, &Unlock::Contacts(None, &[k2])).unwrap().1, b"from the laptop");
+
+        // Mixed with a card and a password: every way still opens it.
+        let recipients = vec![bob.public.clone()];
+        let o2 = Options { password: Some(b"pw"), duress: None, recovery: None, recipients: &recipients, shared: &[k3], signer: None, policy: Policy::default(), params: params() };
+        let f2 = enc(&o2, b"mixed");
+        assert_eq!(read_header(&mut &f2[..]).unwrap().shared, 1);
+        assert_eq!(dec(&f2, &Unlock::Password(b"pw")).unwrap().1, b"mixed");
+        assert_eq!(dec(&f2, &Unlock::Contacts(Some(&bob), &[])).unwrap().1, b"mixed");
+        assert_eq!(dec(&f2, &Unlock::Contacts(Some(&alice), &[k3])).unwrap().1, b"mixed");
+        assert!(matches!(dec(&f2, &Unlock::Contacts(Some(&alice), &[k1])), Err(Error::WrongPassword)));
+
+        // A shared-key slot is bound to its file: moved into another header it opens nothing.
+        let f3 = enc(&Options { shared: &[k1], ..o2 }, b"other");
+        let h3 = read_header(&mut &f3[..]).unwrap();
+        let slot = h.slots.iter().find(|s| s.0 == SLOT_SHARED).unwrap().1.clone();
+        let k = kek(&b, b"QsCrypt v2 shared slot", &k1, &h3.file_id).unwrap();
+        assert!(unwrap(&b, &k, &slot_aad(&h3.file_id, SLOT_SHARED), &slot).is_none());
     }
 
     #[test]

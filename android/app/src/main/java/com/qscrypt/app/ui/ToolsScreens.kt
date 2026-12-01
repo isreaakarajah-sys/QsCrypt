@@ -38,6 +38,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,6 +63,9 @@ import com.qscrypt.app.Reply
 import com.qscrypt.app.Saf
 import com.qscrypt.app.Screen
 import com.qscrypt.app.humanSize
+import com.qscrypt.app.asRecipient
+import com.qscrypt.app.canOpenAsRecipient
+import com.qscrypt.app.recipients
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -255,7 +259,10 @@ private fun copyText(context: Context, text: String, label: String) {
 fun MessageScreen() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var tab by remember { mutableIntStateOf(0) }
+    // Which side and what was read survive the activity being recreated; the
+    // message itself, typed or opened, and the passwords never leave memory.
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+    var scanning by rememberSaveable { mutableStateOf(false) }
     // Writing
     var text by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
@@ -266,11 +273,12 @@ fun MessageScreen() {
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     // Reading
-    var scanned by remember { mutableStateOf<String?>(null) }
-    var askPassword by remember { mutableStateOf(false) }
+    var scanned by rememberSaveable { mutableStateOf<String?>(null) }
+    var askPassword by rememberSaveable { mutableStateOf(false) }
     var readPassword by remember { mutableStateOf("") }
     var opened by remember { mutableStateOf<JSONObject?>(null) }
     val hasIdentity = remember { Identity.exists(context) }
+    val canOpen = remember { canOpenAsRecipient(context) }
     val contacts = remember { Prefs.contacts() }
 
     fun open(raw: String) {
@@ -285,17 +293,21 @@ fun MessageScreen() {
         scope.launch {
             // First as one of its recipients (our identity), then ask for a password.
             val r = withContext(Dispatchers.IO) {
-                if (hasIdentity) Call("msg.open").put("text", raw).put("unlock", "identity").blob("identity", Identity.secret(context)).context().run() else null
+                if (canOpen) Call("msg.open").put("text", raw).asRecipient(context).context().run() else null
             }
             busy = false
             if (r != null && r.ok) opened = r.json else askPassword = true
         }
     }
 
+    // The phone's camera app, when the camera permission is refused here.
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
-        if (!ok) return@rememberLauncherForActivityResult
+        if (!ok) {
+            forgetCameraPhoto(context)
+            return@rememberLauncherForActivityResult
+        }
         scope.launch {
-            val t = withContext(Dispatchers.IO) { Qr.decode(context, cameraUri(context)) }
+            val t = withContext(Dispatchers.IO) { Qr.decode(context, cameraUri(context)).also { forgetCameraPhoto(context) } }
             if (t == null) error = "لم يُعثر على رمز في الصورة. قرّب الكاميرا وأعد المحاولة." else open(t)
         }
     }
@@ -367,10 +379,9 @@ fun MessageScreen() {
                     busy = true
                     error = null
                     scope.launch {
-                        val cards = JSONArray()
-                        chosen.forEach { cards.put(it.card) }
+                        val readers = chosen.toList()
                         val r = withContext(Dispatchers.IO) {
-                            val c = Call("msg.seal").blob("text", text.toByteArray(Charsets.UTF_8)).put("recipients", cards)
+                            val c = Call("msg.seal").blob("text", text.toByteArray(Charsets.UTF_8)).recipients(readers)
                             if (password.isNotEmpty()) c.blob("password", password.toByteArray(Charsets.UTF_8))
                             if (sign && hasIdentity) c.put("sign", true).blob("identity", Identity.secret(context))
                             c.run()
@@ -409,8 +420,8 @@ fun MessageScreen() {
                 }
             } else {
                 PrimaryButton("صوّر الرمز", icon = R.drawable.ic_eye) {
-                    AppState.pickerOpen = true
-                    runCatching { camera.launch(cameraUri(context)) }.onFailure { error = "لا يوجد تطبيق كاميرا." }
+                    error = null
+                    scanning = true
                 }
                 Gap(10.dp)
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -437,6 +448,23 @@ fun MessageScreen() {
         Gap(24.dp)
     }
     if (picking) ContactsPickerDialog(contacts, chosen) { picking = false }
+    if (scanning) {
+        QrScanner(
+            title = "صوّر رمز الرسالة",
+            hint = "وجّه الكاميرا إلى رمز الرسالة على الهاتف الآخر.",
+            accept = { it.contains("QSMSG1:") },
+            onResult = { t ->
+                scanning = false
+                open(t)
+            },
+            onDismiss = { scanning = false },
+            onSystemCamera = {
+                scanning = false
+                AppState.pickerOpen = true
+                runCatching { camera.launch(cameraUri(context)) }.onFailure { error = "لا يوجد تطبيق كاميرا." }
+            },
+        )
+    }
     if (askPassword) {
         val raw = scanned
         androidx.compose.material3.AlertDialog(

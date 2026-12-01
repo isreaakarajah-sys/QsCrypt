@@ -76,6 +76,8 @@ object Guard {
             dir.listFiles()?.filter { f ->
                 f.isFile && (f.name.startsWith("copy-") || f.name.startsWith("wrap-") || f.name in setOf("unwrap.qsc", "stego.qsc", "revealed.qsc"))
             }?.forEach { it.delete() }
+            // A photo of a QR code taken with the camera app and not read yet.
+            java.io.File(dir, "camera/qr.jpg").delete()
         }
     }
 

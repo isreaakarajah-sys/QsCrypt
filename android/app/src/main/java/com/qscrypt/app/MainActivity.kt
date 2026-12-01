@@ -172,6 +172,11 @@ class MainActivity : FragmentActivity() {
         AppState.onForeground()
     }
 
+    override fun onResume() {
+        super.onResume()
+        AppState.onResumed()
+    }
+
     override fun onStop() {
         super.onStop()
         if (!isChangingConfigurations) AppState.onBackground()

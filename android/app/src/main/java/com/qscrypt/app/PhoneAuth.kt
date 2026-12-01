@@ -70,8 +70,16 @@ object PhoneAuth {
             activity,
             ContextCompat.getMainExecutor(activity),
             object : BiometricPrompt.AuthenticationCallback() {
-                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) = onResult(true, null)
-                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) = onResult(false, errString.toString())
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    AppState.promptEnded()
+                    onResult(true, null)
+                }
+
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    AppState.promptEnded()
+                    onResult(false, errString.toString())
+                }
+
                 override fun onAuthenticationFailed() {}
             },
         )
@@ -81,7 +89,10 @@ object PhoneAuth {
             .setAllowedAuthenticators(authenticators)
             .setConfirmationRequired(false)
             .build()
-        runCatching { prompt.authenticate(info) }.onFailure { onResult(false, it.message) }
+        runCatching { prompt.authenticate(info) }.onFailure {
+            AppState.promptEnded()
+            onResult(false, it.message)
+        }
     }
 
     /**
@@ -95,8 +106,16 @@ object PhoneAuth {
             activity,
             ContextCompat.getMainExecutor(activity),
             object : BiometricPrompt.AuthenticationCallback() {
-                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) = onResult(result.cryptoObject?.cipher, null)
-                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) = onResult(null, errString.toString())
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    AppState.promptEnded()
+                    onResult(result.cryptoObject?.cipher, null)
+                }
+
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    AppState.promptEnded()
+                    onResult(null, errString.toString())
+                }
+
                 override fun onAuthenticationFailed() {}
             },
         )
@@ -107,6 +126,9 @@ object PhoneAuth {
             .setNegativeButtonText("إلغاء")
             .setConfirmationRequired(false)
             .build()
-        runCatching { prompt.authenticate(info, BiometricPrompt.CryptoObject(cipher)) }.onFailure { onResult(null, it.message) }
+        runCatching { prompt.authenticate(info, BiometricPrompt.CryptoObject(cipher)) }.onFailure {
+            AppState.promptEnded()
+            onResult(null, it.message)
+        }
     }
 }

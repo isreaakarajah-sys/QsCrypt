@@ -266,6 +266,26 @@ object AppState {
         if (Prefs.lockOnLeave && away >= Prefs.autoLockMs) lock()
     }
 
+    /**
+     * The activity resumed without having stopped: what opened over it was a
+     * dialog of the system (a permission, the share sheet cancelled), not
+     * another app. Its [pickerOpen] must not excuse the next real departure,
+     * or leaving the app right after would not lock it.
+     */
+    fun onResumed() {
+        if (!inBackground) pickerOpen = false
+    }
+
+    /**
+     * The phone's fingerprint, face or lock prompt ended. On Android 10 and
+     * later it is a system window that neither stops nor pauses the activity,
+     * so nothing else would clear [pickerOpen] (set in case the phone-lock
+     * screen opens as a separate activity).
+     */
+    fun promptEnded() {
+        if (!inBackground) pickerOpen = false
+    }
+
     /** Locks the app; vaults close too if the setting says so (or `force`). */
     fun lock(force: Boolean = false) {
         if (!Prefs.lockConfigured()) {
