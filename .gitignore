@@ -18,3 +18,13 @@ android/app/src/main/jniLibs/
 .DS_Store
 __pycache__/
 *.pyc
+
+# Desktop (Windows) build output and release secrets
+desktop/target/
+desktop/dist/
+desktop/tools/pepper/target/
+desktop/src-tauri/gen/
+desktop/build/DokanSetup.exe
+QS_ACTIVATION_PEPPER.txt
+QS_ACTIVATION_CODE.txt
+*.pepper-tmp

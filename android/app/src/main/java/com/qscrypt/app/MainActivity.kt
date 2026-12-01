@@ -38,6 +38,7 @@ import com.qscrypt.app.ui.ActivationScreen
 import com.qscrypt.app.ui.AttemptsReport
 import com.qscrypt.app.ui.AttemptsScreen
 import com.qscrypt.app.ui.BenchScreen
+import com.qscrypt.app.ui.LinkScreen
 import com.qscrypt.app.ui.BackupScreen
 import com.qscrypt.app.ui.CalculatorScreen
 import com.qscrypt.app.ui.CameraScreen
@@ -274,6 +275,7 @@ private fun Screens(screen: Screen) {
             Screen.Attempts -> AttemptsScreen()
             Screen.Diag -> DiagScreen()
             Screen.Backup -> BackupScreen()
+            Screen.Link -> LinkScreen()
             Screen.Phone -> PhoneScreen()
             is Screen.PhoneDir -> PhoneDirScreen(screen.path)
             is Screen.PhoneCategory -> PhoneCategoryScreen(screen.category)

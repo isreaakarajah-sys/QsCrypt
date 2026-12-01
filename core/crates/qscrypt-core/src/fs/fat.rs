@@ -102,6 +102,11 @@ pub struct Fat {
     read_only: bool,
     tz: i32,
     label: String,
+    /// Cluster chain of the file read last (first cluster, chain): a big
+    /// file streamed in many small ranges (a mounted drive, the video
+    /// player) would otherwise walk its whole chain for every range.
+    /// Cleared whenever the FAT changes.
+    last_chain: Option<(u32, Vec<u32>)>,
 }
 
 impl Fat {
@@ -190,6 +195,7 @@ impl Fat {
             read_only,
             tz: tz_offset_min,
             label,
+            last_chain: None,
         };
         if ty == FatType::Fat32 && !fs.valid_cluster(root_cluster) {
             return Err(Error::corrupt("bad FAT32 root cluster"));
@@ -228,6 +234,7 @@ impl Fat {
     }
 
     fn set_entry(&mut self, c: u32, v: u32) {
+        self.last_chain = None;
         let c = c as usize;
         let (o, len) = match self.ty {
             FatType::Fat12 => {
@@ -749,7 +756,14 @@ impl Fat {
             return Ok(0);
         }
         let want = (buf.len() as u64).min(size - offset) as usize;
-        let chain = self.chain(it.first_cluster)?;
+        if self.last_chain.as_ref().map_or(true, |(first, _)| *first != it.first_cluster) {
+            let chain = self.chain(it.first_cluster)?;
+            self.last_chain = Some((it.first_cluster, chain));
+        }
+        let chain = match &self.last_chain {
+            Some((_, chain)) => chain,
+            None => return Err(Error::corrupt("cluster chain")),
+        };
         let cs = self.cluster_size as u64;
         let mut done = 0usize;
         while done < want {
@@ -757,7 +771,12 @@ impl Fat {
             let idx = (pos / cs) as usize;
             let within = pos % cs;
             let &c = chain.get(idx).ok_or_else(|| Error::corrupt("file shorter than its size"))?;
-            let n = ((cs - within) as usize).min(want - done);
+            // Consecutive clusters are read in one go.
+            let mut run = 1usize;
+            while run as u64 * cs - within < (want - done) as u64 && chain.get(idx + run) == Some(&(c + run as u32)) {
+                run += 1;
+            }
+            let n = ((run as u64 * cs - within) as usize).min(want - done);
             self.disk.read_at(self.cluster_offset(c) + within, &mut buf[done..done + n])?;
             done += n;
         }

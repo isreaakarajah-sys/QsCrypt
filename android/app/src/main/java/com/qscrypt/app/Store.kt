@@ -40,10 +40,24 @@ data class Container(
 }
 
 /** A contact: someone's public QsCrypt card. */
-data class Contact(val name: String, val card: String, val safety: String, val fingerprint: String, val signKey: String, val verified: Boolean, val added: Long) {
+data class Contact(
+    val name: String,
+    val card: String,
+    val safety: String,
+    val fingerprint: String,
+    val signKey: String,
+    val verified: Boolean,
+    val added: Long,
+    /** Every device's signing key, for a contact linked across devices (QSID2). */
+    val signKeys: List<String> = emptyList(),
+) {
     fun toJson(): JSONObject = JSONObject()
         .put("name", name).put("card", card).put("safety", safety).put("fingerprint", fingerprint)
         .put("signKey", signKey).put("verified", verified).put("added", added)
+        .put("signKeys", JSONArray(signKeys))
+
+    /** Whether a file signed with this key (hex) comes from this contact. */
+    fun signs(key: String): Boolean = signKey.equals(key, ignoreCase = true) || signKeys.any { it.equals(key, ignoreCase = true) }
 
     companion object {
         fun from(j: JSONObject) = Contact(
@@ -54,6 +68,7 @@ data class Contact(val name: String, val card: String, val safety: String, val f
             signKey = j.optString("signKey"),
             verified = j.optBoolean("verified"),
             added = j.optLong("added"),
+            signKeys = j.optJSONArray("signKeys")?.let { a -> (0 until a.length()).map { a.optString(it) } } ?: emptyList(),
         )
     }
 }

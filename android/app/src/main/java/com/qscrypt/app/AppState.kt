@@ -37,6 +37,8 @@ sealed interface Screen {
     data object Attempts : Screen
     data object Diag : Screen
     data object Backup : Screen
+    /** Linking this phone with a PC into one identity. */
+    data object Link : Screen
     data object Phone : Screen
     data class PhoneDir(val path: String) : Screen
     data class PhoneCategory(val category: String) : Screen

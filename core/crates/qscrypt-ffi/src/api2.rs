@@ -87,7 +87,7 @@ pub fn call(method: &str, args: &str, blobs: &[Secret], fds: &[i32], progress: &
         "qsc.destroy" => qsc_destroy(&c),
         "qsc.recoveryKey" => qsc2::generate_recovery_key(backend()).map(|k| Obj::new().bool("ok", true).str("key", &k).end()),
         "id.public" => identity(&c).map(|id| public_json(&id.public)),
-        "id.parseCard" => PublicIdentity::parse_card(c.args.get("card").str_or("")).map(|p| public_json(&p)),
+        "id.parseCard" => parse_card_json(c.args.get("card").str_or("")),
         "stego.capacity" => Ok(Obj::new().bool("ok", true).uint("bytes", qscrypt_core::stego::capacity(c.args.get("w").u64_or(0) as usize, c.args.get("h").u64_or(0) as usize) as u64).end()),
         _ => match crate::api3::call(method, &c, progress) {
             Some(r) => r,
@@ -184,6 +184,35 @@ pub(crate) fn identity(c: &Call) -> Result<SecretIdentity> {
 
 fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// A contact card: a single identity (`QSID1:`) or a linked group (`QSID2:`).
+fn parse_card_json(text: &str) -> Result<String> {
+    if text.trim().starts_with(qscrypt_core::link::GROUP_PREFIX) {
+        let g = qscrypt_core::link::Group::parse(backend(), text)?;
+        let keys: Vec<String> = g.devices.iter().map(|d| format!("\"{}\"", hex(&d.ed25519))).collect();
+        return Ok(Obj::new()
+            .bool("ok", true)
+            .str("name", &g.name)
+            .str("card", &g.card())
+            .str("safety", &g.safety_number(backend()))
+            .str("fingerprint", &hex(&g.fingerprint(backend())))
+            .str("signKey", &hex(&g.devices[0].ed25519))
+            .raw("signKeys", &format!("[{}]", keys.join(",")))
+            .uint("devices", g.devices.len() as u64)
+            .end());
+    }
+    let p = PublicIdentity::parse_card(text)?;
+    Ok(Obj::new()
+        .bool("ok", true)
+        .str("name", &p.name)
+        .str("card", &p.card())
+        .str("safety", &p.safety_number(backend()))
+        .str("fingerprint", &hex(&p.fingerprint(backend())))
+        .str("signKey", &hex(&p.ed25519))
+        .raw("signKeys", &format!("[\"{}\"]", hex(&p.ed25519)))
+        .uint("devices", 1)
+        .end())
 }
 
 fn public_json(p: &PublicIdentity) -> String {
@@ -567,11 +596,22 @@ fn volume_create(c: &Call, progress: &mut dyn FnMut(u64, u64) -> bool) -> Result
     }
 }
 
-fn qsc_recipients(c: &Call) -> Result<(Vec<PublicIdentity>, Option<String>)> {
-    let mut list = Vec::new();
+/// Every device of the "recipients" cards: one per contact card, each
+/// device of a linked group card (`QSID2:`, whose signatures are checked).
+pub(crate) fn recipient_devices(c: &Call) -> Result<Vec<PublicIdentity>> {
+    let mut list: Vec<PublicIdentity> = Vec::new();
     for v in c.args.get("recipients").as_arr() {
-        list.push(PublicIdentity::parse_card(v.str_or(""))?);
+        for d in qscrypt_core::link::parse_any(backend(), v.str_or(""))?.1 {
+            if !list.iter().any(|x| x.fingerprint(backend()) == d.fingerprint(backend())) {
+                list.push(d);
+            }
+        }
     }
+    Ok(list)
+}
+
+fn qsc_recipients(c: &Call) -> Result<(Vec<PublicIdentity>, Option<String>)> {
+    let list = recipient_devices(c)?;
     // A recovery key given by the caller (one key for a batch of files), or a fresh one.
     let recovery = match c.blob("recoveryKey").filter(|b| !b.is_empty()) {
         Some(b) => {
@@ -663,6 +703,22 @@ fn usb_open(c: &Call) -> Result<String> {
     {
         let _ = c;
         Err(Error::unsupported("USB drives on this platform"))
+    }
+}
+
+/// A whole drive opened by the host itself (Windows: `\\.\PhysicalDriveN`, as
+/// administrator), registered like a USB drive: every `usb.*` method and
+/// `"src": {"usb": ...}` then work on it unchanged. Returns the `usb.open` JSON.
+pub fn register_drive(disk: Box<dyn Disk>, info: DriveInfo) -> String {
+    let shared: SharedDisk = Arc::new(Mutex::new(disk));
+    let handle = NEXT_USB.fetch_add(1, Ordering::Relaxed);
+    usb().lock().unwrap_or_else(|e| e.into_inner()).insert(handle, Usb { disk: shared.clone(), info: info.clone() });
+    match drive_json(handle, &shared, &info) {
+        Ok(json) => json,
+        Err(e) => {
+            usb().lock().unwrap_or_else(|e| e.into_inner()).remove(&handle);
+            api::err(&e)
+        }
     }
 }
 

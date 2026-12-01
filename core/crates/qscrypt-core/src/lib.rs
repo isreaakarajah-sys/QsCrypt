@@ -18,6 +18,7 @@ pub mod fs;
 pub mod identity;
 pub mod json;
 pub mod kdf;
+pub mod link;
 pub mod part;
 pub mod stego;
 pub mod qsc;

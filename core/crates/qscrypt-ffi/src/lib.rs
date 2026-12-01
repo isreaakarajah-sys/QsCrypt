@@ -13,6 +13,8 @@
 mod api;
 mod api2;
 mod api3;
+/// Files opened by the desktop app, addressed like Android descriptors.
+pub mod hostfd;
 mod pepper;
 #[cfg(any(target_os = "android", target_os = "linux"))]
 mod usbfs;
@@ -24,7 +26,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::time::{Duration, Instant};
 
 pub use api::*;
-pub use api2::{call, call_bytes};
+pub use api2::{call, call_bytes, register_drive, stego_hide, stego_reveal};
 
 fn get_blobs(env: &mut JNIEnv, arr: &JObjectArray) -> Vec<qscrypt_core::util::Secret> {
     if arr.is_null() {

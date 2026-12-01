@@ -66,7 +66,8 @@ private fun ioError(what: String) = Reply("""{"ok":false,"code":"io","message":"
 fun signerName(context: Context, signKey: String): String? {
     if (signKey.isEmpty()) return null
     if (Identity.public(context)?.optString("signKey").equals(signKey, ignoreCase = true)) return "أنت"
-    return Prefs.contacts().firstOrNull { it.signKey.equals(signKey, ignoreCase = true) }?.name
+    if (com.qscrypt.app.Linked.isMine(context, signKey)) return "أنت"
+    return Prefs.contacts().firstOrNull { it.signs(signKey) }?.name
 }
 
 fun dateText(seconds: Long): String = SimpleDateFormat("d MMMM yyyy، HH:mm", Locale("ar")).format(Date(seconds * 1000))

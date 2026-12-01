@@ -91,9 +91,13 @@ pub(crate) fn file_from_fd(fd: i32) -> Result<File, Error> {
     Ok(File::from(unsafe { BorrowedFd::borrow_raw(fd) }.try_clone_to_owned()?))
 }
 
+/// Windows: the desktop app registered the file in `hostfd` (see there).
 #[cfg(not(unix))]
-pub(crate) fn file_from_fd(_fd: i32) -> Result<File, Error> {
-    Err(Error::unsupported("file descriptors on this platform"))
+pub(crate) fn file_from_fd(fd: i32) -> Result<File, Error> {
+    if fd < 0 {
+        return Err(Error::invalid("bad file descriptor"));
+    }
+    Ok(crate::hostfd::duplicate(fd)?)
 }
 
 #[cfg(unix)]
@@ -102,8 +106,8 @@ pub(crate) fn disk_from_fd(fd: i32, read_only: bool) -> Result<FileDisk, Error> 
 }
 
 #[cfg(not(unix))]
-pub(crate) fn disk_from_fd(_fd: i32, _read_only: bool) -> Result<FileDisk, Error> {
-    Err(Error::unsupported("file descriptors on this platform"))
+pub(crate) fn disk_from_fd(fd: i32, read_only: bool) -> Result<FileDisk, Error> {
+    FileDisk::new(file_from_fd(fd)?, read_only)
 }
 
 // ---------------------------------------------------------------- self-test
@@ -220,6 +224,65 @@ pub(crate) fn with_vault<T>(handle: i64, f: impl FnOnce(&mut Vault) -> Result<T,
     f(&mut guard)
 }
 
+/// The file system of an open volume, for the desktop app's drive-letter
+/// mounts (Dokany), which need far more calls than the JSON API is made for.
+pub fn with_fs<T>(handle: i64, f: impl FnOnce(&mut dyn FileSystem) -> Result<T, Error>) -> Result<T, Error> {
+    with_vault(handle, |v| f(&mut *v.fs))
+}
+
+/// A change made through a mount: refused on files open as containers (and
+/// folders holding them), then flushed like every change of the JSON API.
+pub fn change_fs<T>(handle: i64, paths: &[&str], f: impl FnOnce(&mut dyn FileSystem) -> Result<T, Error>) -> Result<T, Error> {
+    changing(handle, |v| {
+        for p in paths {
+            check_pinned(v, p)?;
+        }
+        f(&mut *v.fs)
+    })
+}
+
+/// The lock of an open volume, taken without blocking silently: while
+/// another operation holds the volume (a long import from the app),
+/// `waiting` runs about every 40 ms. The mount's callbacks use it to tell
+/// Dokany they are alive, so Windows does not give up on the drive.
+pub fn with_fs_waiting<T>(handle: i64, waiting: &mut dyn FnMut(), f: impl FnOnce(&mut dyn FileSystem) -> Result<T, Error>) -> Result<T, Error> {
+    let v = vault(handle)?;
+    let mut guard = acquire(&v, waiting);
+    f(&mut *guard.fs)
+}
+
+/// [change_fs] with the same patience as [with_fs_waiting].
+pub fn change_fs_waiting<T>(handle: i64, paths: &[&str], waiting: &mut dyn FnMut(), f: impl FnOnce(&mut dyn FileSystem) -> Result<T, Error>) -> Result<T, Error> {
+    let v = vault(handle)?;
+    let mut guard = acquire(&v, waiting);
+    for p in paths {
+        check_pinned(&guard, p)?;
+    }
+    let r = f(&mut *guard.fs);
+    let flushed = guard.fs.flush();
+    r.and_then(|x| flushed.map(|_| x))
+}
+
+/// Whether a file may be changed (not open as a container itself).
+pub fn check_writable(handle: i64, path: &str, waiting: &mut dyn FnMut()) -> Result<(), Error> {
+    let v = vault(handle)?;
+    let guard = acquire(&v, waiting);
+    check_pinned(&guard, path)
+}
+
+fn acquire<'a>(v: &'a Mutex<Vault>, waiting: &mut dyn FnMut()) -> std::sync::MutexGuard<'a, Vault> {
+    loop {
+        match v.try_lock() {
+            Ok(g) => return g,
+            Err(std::sync::TryLockError::Poisoned(p)) => return p.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                waiting();
+                std::thread::sleep(std::time::Duration::from_millis(40));
+            }
+        }
+    }
+}
+
 /// A change, then a flush, failed or not: when the call returns, the volume
 /// is complete on its device (NTFS no longer marked as being written), so a
 /// drive pulled out right after is fine.
@@ -250,6 +313,19 @@ pub fn read_range(handle: i64, path: &str, offset: u64, len: usize) -> Option<Ve
         let n = v.fs.read_range(path, offset, &mut buf)?;
         buf.truncate(n);
         Ok(buf)
+    })
+    .ok()
+}
+
+/// Size of a file in an open volume; None for folders, missing files and closed vaults.
+/// (The desktop app streams files to its viewers and needs the size for ranges.)
+pub fn file_size(handle: i64, path: &str) -> Option<u64> {
+    with_vault(handle, |v| {
+        let st = v.fs.stat(path)?;
+        if st.is_dir {
+            return Err(Error::invalid("is a directory"));
+        }
+        Ok(st.size)
     })
     .ok()
 }

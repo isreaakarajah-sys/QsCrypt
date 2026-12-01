@@ -1,0 +1,144 @@
+// QsCrypt protection options (containers and .qsc files), as on Android:
+// contacts who can open it, a duress password, a recovery key, a signature,
+// and policies. Every option starts off; a destructive one asks first.
+
+import { reactive, computed } from '../vendor/vue.esm-browser.prod.js';
+import * as C from '../core.js';
+import { S } from '../core.js';
+
+export function newProtection() {
+  return reactive({
+    offlineOnly: false, offlineDestroy: true,
+    expiry: false, expiryDays: '7', expiryDestroy: true,
+    openOnce: false, attempts: false, attemptsN: '5', autoOpen: false,
+    duress: false, duressPassword: '', recovery: false, sign: false,
+    recipients: [], includeMe: true,
+  });
+}
+
+export function policyOf(p) {
+  const o = {};
+  if (p.offlineOnly) o.offlineOnly = p.offlineDestroy ? 'destroy' : 'refuse';
+  if (p.expiry) {
+    const days = Math.min(3650, Math.max(1, parseInt(p.expiryDays, 10) || 7));
+    o.expires = Math.floor(Date.now() / 1000) + days * 86400;
+    o.expiresAction = p.expiryDestroy ? 'destroy' : 'refuse';
+  }
+  if (p.openOnce) o.openOnce = true;
+  if (p.attempts) { o.maxAttempts = Math.min(50, Math.max(1, parseInt(p.attemptsN, 10) || 5)); o.attemptsAction = 'destroy'; }
+  if (p.autoOpen) o.autoOpen = true;
+  return o;
+}
+
+/** Cards of the chosen contacts (and mine, so I can open it too). */
+export async function recipientCards(p) {
+  const cards = p.recipients.map((c) => c.card);
+  if (cards.length && p.includeMe) {
+    const mine = await myCard();
+    if (mine) cards.push(mine);
+  }
+  return cards;
+}
+
+/** The card I share: the linked group's (phone and PC) when linked, else this PC's own. */
+export async function myCard() {
+  if (S.prefs.linked && S.prefs.linked.group) return S.prefs.linked.group;
+  const me = await myPublic();
+  return me ? me.card : null;
+}
+
+/** A signer key (hex) as a name: me, one of my linked devices, or a contact. */
+export function signerName(key) {
+  if (!key) return '';
+  const k = key.toLowerCase();
+  if (S.prefs.linked && (S.prefs.linked.signKeys || []).includes(k)) return 'أنت';
+  const c = S.contacts.find((x) => (x.signKey || '').toLowerCase() === k || (x.signKeys || []).includes(k));
+  return c ? c.name : '';
+}
+
+export async function myPublic() {
+  const secret = await C.secretRead('identity');
+  if (!secret) return null;
+  const r = await new C.Call('id.public').blob('identity', secret).run();
+  return r.ok ? r.json : null;
+}
+
+export function summary(p) {
+  const out = [];
+  if (p.recipients.length) out.push('مربوط بـ ' + p.recipients.map((c) => c.name).join('، '));
+  if (p.offlineOnly) out.push(p.offlineDestroy ? 'يُتلف إن فُتح مع إنترنت' : 'لا يُفتح مع إنترنت');
+  if (p.expiry) out.push(`صالح ${p.expiryDays} يوم`);
+  if (p.openOnce) out.push('يُفتح مرة واحدة');
+  if (p.attempts) out.push(`يُتلف بعد ${p.attemptsN} محاولات خاطئة`);
+  if (p.duress) out.push('كلمة مرور طوارئ');
+  if (p.recovery) out.push('مفتاح استرداد');
+  if (p.sign) out.push('موقّع باسمك');
+  if (p.autoOpen) out.push('فتح تلقائي');
+  return out;
+}
+
+const RISKS = {
+  offlineOnly: ['لا يُفتح مع اتصال بالإنترنت', 'لا يُفتح الملف والجهاز متصل بشبكة. ومع الإتلاف يُتلف نهائياً إن حاول أحد فتحه وهو متصل.'],
+  expiry: ['صلاحية محددة', 'بعد المدة لا يُفتح الملف أبداً، حتى بكلمة المرور الصحيحة.'],
+  openOnce: ['يُفتح مرة واحدة', 'بعد أول فتح ناجح يُتلف الملف نهائياً.'],
+  attempts: ['إتلاف بعد محاولات خاطئة', 'من يجرّب كلمات خاطئة عدداً من المرات يُتلف الملف نهائياً، وقد يكون ذلك أنت إن نسيت كلمة المرور.'],
+};
+
+export const ProtectionEditor = {
+  props: { p: Object, file: Boolean },
+  setup(props) {
+    const contacts = computed(() => S.contacts);
+    const toggle = async (key) => {
+      const p = props.p;
+      if (!p[key] && RISKS[key]) {
+        const [t, x] = RISKS[key];
+        if (!(await C.ask(t, x, 'تفعيل', { danger: true, icon: 'alert' }))) return;
+      }
+      p[key] = !p[key];
+    };
+    const pick = (c) => {
+      const p = props.p;
+      const i = p.recipients.findIndex((x) => x.card === c.card);
+      if (i >= 0) p.recipients.splice(i, 1); else p.recipients.push(c);
+    };
+    const chosen = (c) => props.p.recipients.some((x) => x.card === c.card);
+    return { props, contacts, toggle, pick, chosen };
+  },
+  template: `<div class="rows">
+    <div class="row" style="align-items:flex-start">
+      <i class="ic i-users" style="margin-top:3px"></i>
+      <div class="tx"><div class="a">من يستطيع فتحه</div><div class="b">اختر جهات اتصال يفتحونه بهويتهم دون كلمة مرور</div>
+        <div v-if="contacts.length" class="chips" style="margin-top:8px"><button v-for="c in contacts" :key="c.card" class="chip" :class="{on: chosen(c)}" @click="pick(c)">{{ c.name }}</button></div>
+        <div v-else class="t-small" style="margin-top:6px">لا جهات اتصال بعد. أضفها من «جهات الاتصال».</div>
+        <label v-if="props.p.recipients.length" class="t-small" style="display:flex;gap:8px;align-items:center;margin-top:8px"><qs-switch v-model="props.p.includeMe"></qs-switch>أنا أيضاً (بهويتي)</label>
+      </div>
+    </div>
+    <set-row icon="key" title="مفتاح استرداد" sub="مفتاح طويل يفتحه إن نسيت كلمة المرور؛ يُعرض لك مرة واحدة" :model-value="props.p.recovery" @update:model-value="props.p.recovery = $event"></set-row>
+    <set-row icon="mask" title="كلمة مرور طوارئ" sub="إن أُجبرت على الفتح: تبدو كأنها خاطئة وتُتلف المحتوى بصمت" :model-value="props.p.duress" @update:model-value="props.p.duress = $event">
+      <template #below><qs-field v-if="props.p.duress" v-model="props.p.duressPassword" password placeholder="كلمة الطوارئ (مختلفة عن الأصلية)" style="margin-top:8px" @click.stop></qs-field></template>
+    </set-row>
+    <set-row v-if="props.file" icon="edit" title="توقيع باسمي" sub="يعرف المستلم أن الملف منك ولم يُعدَّل" :model-value="props.p.sign" @update:model-value="props.p.sign = $event"></set-row>
+    <div class="row hdr"><div class="tx"><div class="b">سياسات (معطّلة افتراضياً)</div></div></div>
+    <set-row icon="wifioff" title="لا يُفتح مع إنترنت" sub="للحالات الحساسة جداً" :model-value="props.p.offlineOnly" @update:model-value="toggle('offlineOnly')"></set-row>
+    <set-row icon="clock" title="صلاحية محددة" :sub="props.p.expiry ? 'ينتهي بعد ' + props.p.expiryDays + ' يوم' : 'لا يُفتح بعد مدة تختارها'" :model-value="props.p.expiry" @update:model-value="toggle('expiry')">
+      <template #below><div v-if="props.p.expiry" style="display:flex;gap:8px;align-items:center;margin-top:8px" @click.stop><qs-field v-model="props.p.expiryDays" mono style="width:90px;height:34px" inputmode="numeric"></qs-field><span class="t-small">يوم</span></div></template>
+    </set-row>
+    <set-row icon="eye" title="يُفتح مرة واحدة" sub="يُتلف بعد أول فتح" :model-value="props.p.openOnce" @update:model-value="toggle('openOnce')"></set-row>
+    <set-row icon="alert" title="إتلاف بعد محاولات خاطئة" :sub="props.p.attempts ? 'بعد ' + props.p.attemptsN + ' محاولات' : 'يحمي من التخمين'" :model-value="props.p.attempts" @update:model-value="toggle('attempts')">
+      <template #below><div v-if="props.p.attempts" style="display:flex;gap:8px;align-items:center;margin-top:8px" @click.stop><qs-field v-model="props.p.attemptsN" mono style="width:90px;height:34px" inputmode="numeric"></qs-field><span class="t-small">محاولات</span></div></template>
+    </set-row>
+  </div>`,
+};
+
+/** Shows a recovery key once, and waits until the user says it is saved. */
+export async function showRecoveryKey(key, what = 'الحاوية') {
+  await C.dialog({
+    title: 'مفتاح الاسترداد', icon: 'key', dismissable: false,
+    text: `احفظه في مكان آمن بعيداً عن ${what}. يفتحها إن نسيت كلمة المرور، ولن يُعرض مرة أخرى.`,
+    html: `<div class="recovery ltr">${key.replace(/[<>&]/g, '')}</div>`,
+    buttons: [{ label: 'نسخ', value: 'copy', kind: 'secondary', icon: 'copy' }, { label: 'حفظته', value: true, kind: 'primary' }],
+  }).then(async (v) => {
+    if (v === 'copy') { await C.copyText(key, 60_000); return showRecoveryKey(key, what); }
+    return null;
+  });
+}

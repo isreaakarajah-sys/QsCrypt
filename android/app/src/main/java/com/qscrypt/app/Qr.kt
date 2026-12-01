@@ -24,7 +24,9 @@ import kotlin.math.max
  */
 object Qr {
     fun encode(text: String, target: Int = 900): Bitmap {
-        val hints = mapOf(EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.M, EncodeHintType.MARGIN to 2)
+        // A linked identity's card (two devices) only fits at level L.
+        val level = if (text.length > 3000) ErrorCorrectionLevel.L else ErrorCorrectionLevel.M
+        val hints = mapOf(EncodeHintType.ERROR_CORRECTION to level, EncodeHintType.MARGIN to 2)
         val m = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, 0, 0, hints)
         val scale = max(1, target / m.width)
         val w = m.width * scale

@@ -271,7 +271,7 @@ private fun extensionFor(format: String) = when (format) {
 fun recipientCards(context: android.content.Context, p: Protection): JSONArray {
     val cards = JSONArray()
     p.recipients.forEach { cards.put(it.card) }
-    if (p.recipients.isNotEmpty() && p.includeMe) Identity.public(context)?.optString("card")?.takeIf { it.isNotEmpty() }?.let { cards.put(it) }
+    if (p.recipients.isNotEmpty() && p.includeMe) com.qscrypt.app.Linked.myCard(context)?.let { cards.put(it) }
     return cards
 }
 

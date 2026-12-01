@@ -1,0 +1,13 @@
+[package]
+name = "qs-pepper"
+version = "1.0.0"
+edition = "2021"
+publish = false
+description = "Writes the activation pepper into a built QsCrypt.exe (the desktop twin of android/tools/pepper.py)"
+
+# Its own workspace: built by the build script on its own, no dependencies.
+[workspace]
+
+[[bin]]
+name = "qs-pepper"
+path = "src/main.rs"

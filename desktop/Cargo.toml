@@ -1,0 +1,12 @@
+# QsCrypt for Windows. Build with build-windows.bat (see BUILD-WINDOWS.md).
+[workspace]
+members = ["src-tauri"]
+exclude = ["tools/pepper"]
+resolver = "2"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+# Unwind (the default) so engine panics are caught and reported, never fatal.

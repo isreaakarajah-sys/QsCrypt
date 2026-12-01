@@ -1,0 +1,36 @@
+[package]
+name = "qscrypt-desktop"
+version = "1.0.0"
+description = "QsCrypt for Windows: VeraCrypt, TrueCrypt, BitLocker and QsCrypt vaults"
+edition = "2021"
+publish = false
+license = "Proprietary"
+
+[[bin]]
+name = "QsCrypt"
+path = "src/main.rs"
+
+[features]
+default = ["custom-protocol", "drives", "mount"]
+# Serves ui/ from inside the exe (the build script always builds with it).
+custom-protocol = ["tauri/custom-protocol"]
+# Whole USB drives as administrator (\\.\PhysicalDriveN).
+drives = []
+# Vaults as drive letters through Dokany (dokan2.dll, loaded at run time).
+mount = []
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-single-instance = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+qscrypt-core = { path = "../../core/crates/qscrypt-core" }
+qscrypt-ffi = { path = "../../core/crates/qscrypt-ffi" }
+
+[target.'cfg(windows)'.dependencies]
+# Windows Hello (the same crate and features as KAMAL OS).
+windows = { version = "0.58", features = ["Foundation", "Security_Credentials", "Security_Cryptography", "Storage_Streams"] }

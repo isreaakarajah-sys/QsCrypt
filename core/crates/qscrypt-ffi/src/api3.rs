@@ -13,6 +13,7 @@ use qscrypt_core::part::DiskView;
 use qscrypt_core::disguise;
 use qscrypt_core::fs::{self, CheckReport, FileSystem};
 use qscrypt_core::identity::PublicIdentity;
+use qscrypt_core::link;
 use qscrypt_core::json::{array, escape, Obj};
 use qscrypt_core::qsc::{Meta, Params};
 use qscrypt_core::qsc2::{self, Options, Policy, Verdict};
@@ -53,6 +54,11 @@ pub fn call(method: &str, c: &Call, progress: &mut dyn FnMut(u64, u64) -> bool) 
         "disguise.probe" => disguise_probe(c),
         "msg.seal" => msg_seal(c),
         "msg.open" => msg_open(c),
+        "link.offer" => link_offer(c),
+        "link.answer" => link_answer(c),
+        "link.accept" => link_accept(c),
+        "link.confirm" => link_confirm(c),
+        "link.complete" => link_complete(c),
         _ => return None,
     })
 }
@@ -926,10 +932,7 @@ fn msg_seal(c: &Call) -> Result<String> {
     if text.is_empty() {
         return Err(Error::invalid("the message is empty"));
     }
-    let mut recipients = Vec::new();
-    for v in c.args.get("recipients").as_arr() {
-        recipients.push(PublicIdentity::parse_card(v.str_or(""))?);
-    }
+    let recipients = api2::recipient_devices(c)?;
     let pw = c.blob("password").filter(|p| !p.is_empty());
     if pw.is_none() && recipients.is_empty() {
         return Err(Error::invalid("a password or a contact is needed"));
@@ -1314,4 +1317,70 @@ mod tests {
         assert!(r.contains("\"ok\":true") && r.contains("Serpent-Twofish-AES") && r.contains("pbkdf2Ms"), "{r}");
         eprintln!("{r}");
     }
+}
+
+
+// ------------------------------------------------------------ linking the phone and the PC
+
+fn device_json(p: &PublicIdentity) -> Obj {
+    Obj::new().str("name", &p.name).str("safety", &p.safety_number(backend())).str("fingerprint", &hex_str(&p.fingerprint(backend())))
+}
+
+fn hex_str(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn group_json(g: &link::Group) -> Obj {
+    let keys = g.devices.iter().map(|d| format!("\"{}\"", hex_str(&d.ed25519)));
+    Obj::new()
+        .str("group", &g.card())
+        .str("name", &g.name)
+        .str("safety", &g.safety_number(backend()))
+        .str("fingerprint", &hex_str(&g.fingerprint(backend())))
+        .uint("devices", g.devices.len() as u64)
+        .raw("signKeys", &format!("[{}]", keys.collect::<Vec<_>>().join(",")))
+}
+
+/// Device A (the PC): its first linking QR code.
+fn link_offer(c: &Call) -> Result<String> {
+    let me = api2::identity(c)?;
+    let offer = link::Offer::new(backend(), &me)?;
+    Ok(Obj::new().bool("ok", true).str("qr", &offer.text()).end())
+}
+
+/// Device B (the phone) reads A's code: its answer QR and the 6-digit code.
+fn link_answer(c: &Call) -> Result<String> {
+    let me = api2::identity(c)?;
+    let offer = link::Offer::parse(c.args.get("offer").str_or(""))?;
+    let (answer, code, _) = link::Answer::new(backend(), &me, &offer)?;
+    Ok(Obj::new().bool("ok", true).str("qr", &answer.text()).str("code", &code).raw("device", &device_json(&offer.device).end()).end())
+}
+
+/// Device A reads B's answer: the 6-digit code to compare.
+fn link_accept(c: &Call) -> Result<String> {
+    let me = api2::identity(c)?;
+    let offer = link::Offer::parse(c.args.get("offer").str_or(""))?;
+    let answer = link::Answer::parse(c.args.get("answer").str_or(""))?;
+    let (code, _) = link::accept(backend(), &me, &offer, &answer)?;
+    Ok(Obj::new().bool("ok", true).str("code", &code).raw("device", &device_json(&answer.device).end()).end())
+}
+
+/// Device A, after the user saw the same code on both screens: the group
+/// card, and the last QR code for device B.
+fn link_confirm(c: &Call) -> Result<String> {
+    let me = api2::identity(c)?;
+    let offer = link::Offer::parse(c.args.get("offer").str_or(""))?;
+    let answer = link::Answer::parse(c.args.get("answer").str_or(""))?;
+    let (_, group) = link::accept(backend(), &me, &offer, &answer)?;
+    let (group, final_qr) = link::confirm(backend(), &me, group)?;
+    Ok(group_json(&group).bool("ok", true).str("qr", &final_qr).end())
+}
+
+/// Device B reads A's last code: the same group card.
+fn link_complete(c: &Call) -> Result<String> {
+    let me = api2::identity(c)?;
+    let offer = link::Offer::parse(c.args.get("offer").str_or(""))?;
+    let (_, _, group) = link::Answer::new(backend(), &me, &offer)?;
+    let group = link::complete(backend(), &offer, group, c.args.get("final").str_or(""))?;
+    Ok(group_json(&group).bool("ok", true).end())
 }

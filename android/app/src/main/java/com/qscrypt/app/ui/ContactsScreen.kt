@@ -58,7 +58,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 
-private val CARD = Regex("QSID1:[0-9A-Z $%*+./:-]+")
+private val CARD = Regex("QSID[12]:[0-9A-Z $%*+./:-]+")
 
 /** The identity card inside some text (a pasted message, a .qsid file). */
 fun findCard(text: String?): String? = text?.let { CARD.find(it)?.value?.trimEnd() }
@@ -73,7 +73,8 @@ fun cameraUri(context: Context): Uri {
 }
 
 private fun shareCard(context: Context, me: JSONObject) {
-    val text = "هويتي على QsCrypt (${me.optString("name")}):\n${me.optString("card")}"
+    val card = com.qscrypt.app.Linked.myCard(context) ?: me.optString("card")
+    val text = "هويتي على QsCrypt (${me.optString("name")}):\n$card"
     val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
     AppState.pickerOpen = true
     context.startActivity(Intent.createChooser(send, "مشاركة هويتي"))
@@ -114,7 +115,7 @@ fun ContactsScreen() {
             message = "رمز الهوية تالف أو ناقص."
             return
         }
-        if (r.json.optString("fingerprint") == me?.optString("fingerprint")) {
+        if (r.json.optString("fingerprint") == me?.optString("fingerprint") || r.json.optString("fingerprint") == com.qscrypt.app.Linked.group(context)?.optString("fingerprint")) {
             message = "هذه هويتك أنت."
             return
         }
@@ -167,6 +168,19 @@ fun ContactsScreen() {
                     Column(Modifier.weight(1f)) {
                         Text("رسالة سرية برمز QR", style = T.item)
                         Text("اكتب لصديق، أو اقرأ رسالة وصلتك، بالتصوير فقط", style = T.small)
+                    }
+                    QsIcon(R.drawable.ic_chev, Qs.muted, 18.dp)
+                }
+            }
+            Gap(10.dp)
+            QsCard(onClick = { AppState.push(Screen.Link) }) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Tile(R.drawable.ic_switch, Qs.mint, size = 40.dp, radius = 12.dp, iconSize = 20.dp)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        val linked = remember { com.qscrypt.app.Linked.group(context) }
+                        Text("ربط الحاسوب", style = T.item)
+                        Text(if (linked != null) "مربوط مع «${linked.optString("other").ifEmpty { "الحاسوب" }}»" else "هوية واحدة على الهاتف والحاسوب، وجهات اتصال مشتركة", style = T.small)
                     }
                     QsIcon(R.drawable.ic_chev, Qs.muted, 18.dp)
                 }
@@ -265,7 +279,8 @@ fun ContactsScreen() {
     if (showQr) {
         val my = me
         if (my != null) {
-            val bitmap = remember(my.optString("card")) { Qr.encode(my.optString("card")).asImageBitmap() }
+            val shared = remember { com.qscrypt.app.Linked.myCard(context) ?: my.optString("card") }
+            val bitmap = remember(shared) { Qr.encode(shared).asImageBitmap() }
             AlertDialog(
                 onDismissRequest = { showQr = false },
                 containerColor = Qs.surface,
@@ -341,7 +356,8 @@ fun ContactsScreen() {
             },
             confirmButton = {
                 TextButton(onClick = {
-                    val c = Contact(p.optString("name"), p.optString("card"), p.optString("safety"), p.optString("fingerprint"), p.optString("signKey"), false, System.currentTimeMillis())
+                    val keys = p.optJSONArray("signKeys")?.let { a -> (0 until a.length()).map { a.optString(it) } } ?: emptyList()
+                    val c = Contact(p.optString("name"), p.optString("card"), p.optString("safety"), p.optString("fingerprint"), p.optString("signKey"), false, System.currentTimeMillis(), keys)
                     save(contacts.filter { it.fingerprint != c.fingerprint } + c.copy(name = existing?.name ?: c.name))
                     pending = null
                     Toast.makeText(context, "أُضيف ${c.name}", Toast.LENGTH_SHORT).show()

@@ -636,3 +636,37 @@ fn check_finds_and_repairs_lost_and_extra_clusters() {
         assert_eq!(get(&mut fs, "/keep.bin"), data(20_000, 4), "{kind}");
     }
 }
+
+/// Range reads through the cached cluster chain: fragmented files, and a
+/// file replaced by another that starts at the same cluster.
+#[test]
+fn fat_range_reads_follow_chain_changes() {
+    let size = 40 << 20;
+    let d = image(size, format_plan_fat32(size as u64, "RANGES").unwrap());
+    let mut fs = fs_of(&d);
+    // Interleave two growing files so their clusters alternate (fragmented).
+    let a = data(300_000, 1);
+    let b = data(200_000, 2);
+    put(&mut fs, "/a.bin", &a[..4096]);
+    put(&mut fs, "/gap.bin", &[7u8; 5000]);
+    fs.write_file("/a.bin", &mut &a[..], a.len() as u64, true, &mut |_| true).unwrap();
+    let read = |fs: &mut Box<dyn FileSystem>, path: &str, off: u64, len: usize| {
+        let mut buf = vec![0u8; len];
+        let n = fs.read_range(path, off, &mut buf).unwrap();
+        buf.truncate(n);
+        buf
+    };
+    for (off, len) in [(0u64, 100usize), (4000, 9000), (123_457, 65_536), (299_990, 50), (0, 300_000)] {
+        let end = (off as usize + len).min(a.len());
+        assert_eq!(read(&mut fs, "/a.bin", off, len), a[off as usize..end].to_vec(), "a at {off}");
+    }
+    // Replace a.bin with b.bin: likely the same first cluster.
+    fs.remove("/a.bin").unwrap();
+    put(&mut fs, "/b.bin", &b);
+    for (off, len) in [(0u64, 100usize), (77_777, 100_000), (199_999, 10)] {
+        let end = (off as usize + len).min(b.len());
+        assert_eq!(read(&mut fs, "/b.bin", off, len), b[off as usize..end].to_vec(), "b at {off}");
+    }
+    assert_eq!(read(&mut fs, "/gap.bin", 10, 10), vec![7u8; 10]);
+    assert_eq!(read(&mut fs, "/b.bin", 0, 10), b[..10].to_vec());
+}

@@ -156,3 +156,142 @@ impl Disk for FileDisk {
         self.read_only
     }
 }
+
+/// A device that only accepts whole, aligned sectors (a Windows physical
+/// drive opened as `\\.\PhysicalDriveN`), made to accept any read or write:
+/// partial sectors at the edges are read and written back whole.
+pub struct Aligned<D: Disk> {
+    inner: D,
+    sector: u64,
+}
+
+impl<D: Disk> Aligned<D> {
+    pub fn new(inner: D, sector: u32) -> Aligned<D> {
+        let sector = if sector >= 512 && sector.is_power_of_two() { sector as u64 } else { 512 };
+        Aligned { inner, sector }
+    }
+
+    pub fn into_inner(self) -> D {
+        self.inner
+    }
+}
+
+impl<D: Disk> Disk for Aligned<D> {
+    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<()> {
+        let s = self.sector;
+        let len = buf.len() as u64;
+        if offset % s == 0 && len % s == 0 {
+            return self.inner.read_at(offset, buf);
+        }
+        check_range(offset, buf.len(), self.inner.len())?;
+        let start = offset / s * s;
+        let end = (offset + len).div_ceil(s) * s;
+        if end > self.inner.len() {
+            return Err(Error::invalid("unaligned access past the end of the device"));
+        }
+        let mut tmp = vec![0u8; (end - start) as usize];
+        self.inner.read_at(start, &mut tmp)?;
+        let o = (offset - start) as usize;
+        buf.copy_from_slice(&tmp[o..o + buf.len()]);
+        Ok(())
+    }
+
+    fn write_at(&mut self, offset: u64, buf: &[u8]) -> Result<()> {
+        let s = self.sector;
+        let len = buf.len() as u64;
+        if offset % s == 0 && len % s == 0 {
+            return self.inner.write_at(offset, buf);
+        }
+        check_range(offset, buf.len(), self.inner.len())?;
+        let start = offset / s * s;
+        let end = (offset + len).div_ceil(s) * s;
+        if end > self.inner.len() {
+            return Err(Error::invalid("unaligned access past the end of the device"));
+        }
+        let mut tmp = vec![0u8; (end - start) as usize];
+        let su = s as usize;
+        // Only the edge sectors keep bytes outside the write.
+        if offset != start {
+            self.inner.read_at(start, &mut tmp[..su])?;
+        }
+        let tail = end - s;
+        if offset + len != end && (tail != start || offset == start) {
+            let t = tmp.len() - su;
+            self.inner.read_at(tail, &mut tmp[t..])?;
+        }
+        let o = (offset - start) as usize;
+        tmp[o..o + buf.len()].copy_from_slice(buf);
+        self.inner.write_at(start, &tmp)
+    }
+
+    fn len(&self) -> u64 {
+        self.inner.len()
+    }
+
+    fn flush(&mut self) -> Result<()> {
+        self.inner.flush()
+    }
+
+    fn is_read_only(&self) -> bool {
+        self.inner.is_read_only()
+    }
+}
+
+#[cfg(test)]
+mod aligned_tests {
+    use super::*;
+
+    /// Refuses anything but whole sectors, like a raw Windows drive.
+    struct Strict(MemDisk, u64);
+
+    impl Disk for Strict {
+        fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<()> {
+            assert!(offset % self.1 == 0 && buf.len() as u64 % self.1 == 0, "unaligned read {offset}+{}", buf.len());
+            self.0.read_at(offset, buf)
+        }
+        fn write_at(&mut self, offset: u64, buf: &[u8]) -> Result<()> {
+            assert!(offset % self.1 == 0 && buf.len() as u64 % self.1 == 0, "unaligned write {offset}+{}", buf.len());
+            self.0.write_at(offset, buf)
+        }
+        fn len(&self) -> u64 {
+            self.0.len()
+        }
+    }
+
+    #[test]
+    fn any_access_matches_a_plain_disk() {
+        for sector in [512u64, 4096] {
+            let size = 16 * sector as usize;
+            let mut plain = MemDisk::new(size);
+            let mut a = Aligned::new(Strict(MemDisk::new(size), sector), sector as u32);
+            let mut seed = 0x1234_5678u64;
+            let mut rnd = move |m: u64| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                seed % m
+            };
+            for i in 0..400 {
+                let off = rnd(size as u64 - 1);
+                let len = 1 + rnd((size as u64 - off).min(3 * sector)) as usize;
+                if i % 3 == 0 {
+                    let mut x = vec![0u8; len];
+                    let mut y = vec![0u8; len];
+                    plain.read_at(off, &mut x).unwrap();
+                    a.read_at(off, &mut y).unwrap();
+                    assert_eq!(x, y, "read {off}+{len}");
+                } else {
+                    let data: Vec<u8> = (0..len).map(|j| (i * 31 + j * 7) as u8).collect();
+                    plain.write_at(off, &data).unwrap();
+                    a.write_at(off, &data).unwrap();
+                }
+            }
+            let mut x = vec![0u8; size];
+            let mut y = vec![0u8; size];
+            plain.read_at(0, &mut x).unwrap();
+            a.read_at(0, &mut y).unwrap();
+            assert_eq!(x, y);
+            assert!(a.read_at(size as u64 - 3, &mut [0u8; 8]).is_err());
+        }
+    }
+}

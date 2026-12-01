@@ -1,0 +1,629 @@
+// QsCrypt desktop: the bridge to the Rust side, engine calls, Arabic texts,
+// formatting, persistence, jobs, dialogs. Every screen imports from here.
+
+import { reactive, markRaw } from './vendor/vue.esm-browser.prod.js';
+
+const T = window.__TAURI__;
+
+export const invoke = (cmd, args = {}) => T.core.invoke(cmd, args);
+export const on = (event, fn) => T.event.listen(event, (e) => fn(e.payload));
+export const appWindow = () => T.window.getCurrentWindow();
+export const webview = () => T.webviewWindow.getCurrentWebviewWindow();
+
+// ------------------------------------------------------------------ global state
+
+export const S = reactive({
+  info: null, // app_info
+  screen: 'boot', // boot | splash | activation | locksetup | lock | main | calc
+  tab: 'home', // home | drives | contacts | tools | settings
+  stack: [], // sub-views over the tab: { name, props, key }
+  sessions: [], // open vaults
+  jobs: [],
+  toasts: [],
+  dialogs: [],
+  profile: 'main', // 'decoy' after the duress code
+  global: {}, // settings shared by both profiles (lock, disguise, protection)
+  prefs: {}, // settings of the current profile
+  containers: [], // known containers of the current profile
+  contacts: [],
+  favorites: {}, // container key -> { hello: base64 blob }
+  attempts: [],
+  dragging: false,
+  busy: '',
+  now: Date.now(),
+});
+setInterval(() => (S.now = Date.now()), 30_000);
+
+// ------------------------------------------------------------------ Arabic texts
+
+export function policyText(reason) {
+  switch (reason) {
+    case 'online': return 'هذا الملف لا يُفتح والجهاز متصل بالإنترنت. افصل الشبكة ثم حاول.';
+    case 'expired': return 'انتهت صلاحية هذا الملف.';
+    case 'clock': return 'ساعة الجهاز أُرجعت إلى الوراء، لذلك يُعامل الملف كمنتهي الصلاحية.';
+    default: return 'سياسة الملف تمنع فتحه الآن.';
+  }
+}
+
+export function errorText(code, message = '') {
+  const m = message || '';
+  switch (code) {
+    case 'wrong_password': case 'duress': return 'كلمة المرور أو الـ PIM أو ملفات المفاتيح غير صحيحة، أو أن الملف ليس حاوية مشفّرة.';
+    case 'hidden_protected': return 'مُنعت الكتابة لأنها كانت ستقع فوق المجلد المخفي. حماية المجلد المخفي تعمل، وكل كتابة أخرى موقوفة حتى تُغلق الخزنة.';
+    case 'policy': return policyText(m);
+    case 'unsupported':
+      if (m.includes('hard links')) return 'لهذا الملف على NTFS أكثر من اسم (روابط صلبة)، فلا يُحذف أو يُنقل من هنا.';
+      if (m.includes('reparse point')) return 'هذا رابط ويندوز أو ملف سحابي غير منزَّل (OneDrive مثلاً)، ولا يُعدَّل من هنا.';
+      if (m.includes('too fragmented')) return 'المساحة الحرة على قرص NTFS هذا مجزّأة أكثر من اللازم لهذا الملف. شغّل «إلغاء التجزئة» أو احذف بعض الملفات.';
+      if (m.includes('folder this large') || m.includes('record is full')) return 'مجلد NTFS هذا كبير جداً ليُعدَّل من هنا. قسّمه إلى مجلدات أصغر.';
+      if (m.includes('heavily fragmented NTFS')) return 'هذا الملف مجزّأ جداً على NTFS، فلا يُعاد تسميته من هنا. انسخه باسم جديد ثم احذف القديم.';
+      if (m.includes('repairing NTFS')) return 'إصلاح NTFS يتم من ويندوز: خصائص القرص ← أدوات ← «فحص»، أو chkdsk /f.';
+      if (m.includes('4 GB') || m.includes('files over')) return 'نظام FAT لا يقبل ملفاً أكبر من 4GB. أنشئ الحاوية بنظام exFAT.';
+      if (m.includes('system encryption')) return 'هذا قرص نظام مشفّر (قرص الإقلاع)، ولا يُفتح كحاوية.';
+      if (m.includes('TPM')) return 'قرص BitLocker هذا يُفتح بشريحة TPM أو مفتاح بدء أو بطاقة ذكية فقط. استخدم مفتاح الاسترداد المكوّن من 48 رقماً.';
+      if (m.includes('in progress')) return 'تشفير BitLocker أو فكّه لم يكتمل على ويندوز. أكمله هناك أولاً.';
+      if (m.includes('Vista')) return 'صيغة BitLocker القديمة من ويندوز فيستا غير مدعومة.';
+      if (m.includes('ReFS')) return 'نظام ملفات ReFS غير مدعوم.';
+      return 'ميزة غير مدعومة: ' + m;
+    case 'corrupt': return 'البيانات تالفة أو غير مكتملة.';
+    case 'tampered': return 'الملف معدّل أو ناقص، لذلك رُفض فكّه حفاظاً على سلامة بياناتك.';
+    case 'no_space': return 'لا توجد مساحة كافية داخل الخزنة.';
+    case 'exists': return 'يوجد عنصر بالاسم نفسه.';
+    case 'invalid_name': return 'الاسم يحتوي على رموز غير مسموحة: " * / : < > ? \\ |';
+    case 'read_only': return 'الخزنة مفتوحة للقراءة فقط.';
+    case 'not_found': return 'العنصر غير موجود.';
+    case 'not_a_directory': return 'هذا ليس مجلداً.';
+    case 'is_a_directory': return 'هذا مجلد وليس ملفاً.';
+    case 'cancelled': return 'تم الإلغاء.';
+    case 'io': return 'تعذّرت القراءة أو الكتابة. تأكد أن الملف ما زال موجوداً وأن القرص متصل.';
+    case 'busy': return 'الملف مستخدم من برنامج آخر. أغلقه ثم حاول.';
+    case 'denied': return 'ويندوز رفض الوصول إلى الملف. جرّب مكاناً آخر، أو شغّل البرنامج كمدير.';
+    case 'invalid_argument': return m.includes('closed') ? 'الخزنة مقفلة. افتحها من جديد.' : 'مدخلات غير صالحة: ' + m;
+    default: return m || 'حدث خطأ غير متوقع.';
+  }
+}
+
+export function readOnlyText(info) {
+  const r = (info && info.roReason) || '';
+  if (!r) return '';
+  if (r.includes('chkdsk')) return 'ويندوز علّم هذا القرص للفحص، فيُفتح للقراءة فقط. من خصائص القرص ← أدوات ← «فحص» (أو chkdsk /f)، ثم افتحه هنا للكتابة.';
+  if (r.includes('hibernated')) return 'ويندوز في وضع السبات على هذا القرص، فيُفتح للقراءة فقط. شغّل ويندوز وأغلقه إغلاقاً كاملاً أولاً.';
+  if (r.includes('did not close')) return 'ويندوز لم يُغلق هذا القرص كاملاً (بدء التشغيل السريع، أو نزعه دون «إخراج»)، فيُفتح للقراءة فقط.';
+  if (r.includes('older than')) return 'إصدار NTFS على هذا القرص قديم، فيُفتح للقراءة فقط.';
+  if (r.includes('drive itself')) return 'القرص نفسه محميّ من الكتابة.';
+  return 'يُفتح NTFS هذا للقراءة فقط: ' + r;
+}
+
+/** Texts of the Rust side's own refusals (`"code|detail"` strings). */
+export function hostError(e) {
+  const s = String(e && e.message ? e.message : e || '');
+  const code = s.split('|')[0];
+  switch (code) {
+    case 'needs_admin': return 'هذه العملية تحتاج تشغيل QsCrypt كمدير.';
+    case 'busy': return 'القرص مستخدم الآن من ويندوز أو برنامج آخر. أغلق النوافذ والبرامج التي تستخدمه ثم حاول.';
+    case 'dokany_missing': return 'لفتح الحاويات كأقراص يلزم تثبيت Dokany مرة واحدة (DokanSetup.exe بجانب البرنامج).';
+    case 'dokany_driver': return 'برنامج تشغيل Dokany غير مثبّت أو متوقف. أعد تثبيت DokanSetup.exe ثم أعد تشغيل الجهاز.';
+    case 'dokany_version': return 'إصدار Dokany المثبّت قديم. ثبّت الإصدار 2.3 أو أحدث.';
+    case 'letter_taken': return 'حرف القرص هذا مستخدم. اختر حرفاً آخر.';
+    case 'no_letter': return 'لا يوجد حرف قرص متاح.';
+    case 'mount_failed': return 'تعذّر تركيب الحاوية كقرص.';
+    case 'cancelled': return 'تم الإلغاء.';
+    case 'unavailable': return 'Windows Hello غير مفعّل على هذا الجهاز. فعّله من إعدادات ويندوز ← الحسابات ← خيارات تسجيل الدخول.';
+    case 'dpapi': return 'تعذّر فك البيانات المحفوظة لهذا الحساب على ويندوز.';
+    default: {
+      const parts = s.split('|');
+      if (parts.length >= 3 && /^(not_found|denied|busy|exists|io|disk_full)$/.test(parts[0])) {
+        const why = { not_found: 'غير موجود', denied: 'الوصول مرفوض', busy: 'مستخدم من برنامج آخر', exists: 'موجود مسبقاً', io: 'خطأ قراءة/كتابة', disk_full: 'القرص ممتلئ' }[parts[0]];
+        return `«${baseName(parts[1])}»: ${why}`;
+      }
+      return s || 'حدث خطأ غير متوقع.';
+    }
+  }
+}
+
+// ------------------------------------------------------------------ formatting
+
+export const iso = (s) => '⁨' + s + '⁩';
+
+export function size(n) {
+  n = Number(n) || 0;
+  const u = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let i = 0;
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+  const v = i === 0 ? String(n) : n >= 100 ? n.toFixed(0) : n >= 10 ? n.toFixed(1) : n.toFixed(2).replace(/0$/, '');
+  return iso(v + ' ' + u[i]);
+}
+
+export function pad2(n) { return String(n).padStart(2, '0'); }
+
+export function date(sec) {
+  if (!sec) return '';
+  const d = new Date(sec * 1000);
+  return iso(`${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`);
+}
+
+/** Arabic counted noun: count(3, ['ملف واحد', 'ملفان', 'ملفات', 'ملفاً']). */
+export function count(n, [one, two, few, many]) {
+  if (n === 1) return one;
+  if (n === 2) return two;
+  if (n >= 3 && n <= 10) return `${n} ${few}`;
+  return `${n} ${many}`;
+}
+
+export function ago(ms) {
+  const s = Math.max(0, Math.round((S.now - ms) / 1000));
+  if (s < 60) return 'الآن';
+  const m = Math.round(s / 60);
+  if (m < 60) return 'منذ ' + count(m, ['دقيقة', 'دقيقتين', 'دقائق', 'دقيقة']);
+  const h = Math.round(m / 60);
+  if (h < 24) return 'منذ ' + count(h, ['ساعة', 'ساعتين', 'ساعات', 'ساعة']);
+  const d = Math.round(h / 24);
+  if (d === 1) return 'أمس';
+  if (d < 30) return 'قبل ' + count(d, ['يوم', 'يومين', 'أيام', 'يوماً']);
+  const mo = Math.round(d / 30);
+  return 'قبل ' + count(mo, ['شهر', 'شهرين', 'أشهر', 'شهراً']);
+}
+
+export function duration(sec) {
+  sec = Math.max(0, Math.round(sec));
+  if (sec < 60) return count(sec, ['ثانية', 'ثانيتين', 'ثوانٍ', 'ثانية']);
+  const m = Math.floor(sec / 60), s = sec % 60;
+  if (m < 60) return `${m}:${pad2(s)} دقيقة`;
+  return `${Math.floor(m / 60)}:${pad2(m % 60)}:${pad2(s)} ساعة`;
+}
+
+export function baseName(p) { return String(p || '').split(/[\\/]/).filter(Boolean).pop() || String(p || ''); }
+export function dirName(p) { const s = String(p || ''); const i = Math.max(s.lastIndexOf('\\'), s.lastIndexOf('/')); return i > 0 ? s.slice(0, i) : s; }
+export function ext(name) { const i = String(name).lastIndexOf('.'); return i > 0 ? String(name).slice(i + 1).toLowerCase() : ''; }
+export function joinPath(dir, name) { return dir === '/' ? '/' + name : dir + '/' + name; }
+export function parentPath(p) { const i = p.lastIndexOf('/'); return i <= 0 ? '/' : p.slice(0, i); }
+export function winJoin(dir, name) { return dir.endsWith('\\') ? dir + name : dir + '\\' + name; }
+
+export const IMAGE = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'avif', 'svg', 'ico', 'heic'];
+export const VIDEO = ['mp4', 'm4v', 'webm', 'mov', 'mkv', 'ogv', '3gp'];
+export const AUDIO = ['mp3', 'm4a', 'aac', 'wav', 'ogg', 'oga', 'opus', 'flac', 'weba'];
+export const TEXT = ['txt', 'md', 'log', 'csv', 'json', 'xml', 'ini', 'cfg', 'conf', 'yaml', 'yml', 'js', 'ts', 'py', 'rs', 'kt', 'java', 'c', 'h', 'cpp', 'cs', 'html', 'css', 'sql', 'sh', 'bat', 'ps1', 'srt', 'vtt', 'toml', 'gradle'];
+export const CONTAINERS = ['hc', 'tc', 'vc', 'vhd', 'vhdx', 'qsv', 'bek'];
+
+export function kindOf(name, dir) {
+  if (dir) return 'dir';
+  const e = ext(name);
+  if (IMAGE.includes(e)) return 'img';
+  if (VIDEO.includes(e)) return 'vid';
+  if (AUDIO.includes(e)) return 'aud';
+  if (e === 'pdf') return 'pdf';
+  if (TEXT.includes(e)) return 'txt';
+  if (['zip', 'rar', '7z', 'tar', 'gz', 'xz', 'bz2', 'iso'].includes(e)) return 'zip';
+  if (e === 'qsc') return 'qsc';
+  if (CONTAINERS.includes(e)) return 'vault';
+  if (['doc', 'docx', 'odt', 'rtf', 'xls', 'xlsx', 'ods', 'ppt', 'pptx', 'odp'].includes(e)) return 'doc';
+  return 'file';
+}
+
+export const ICON = { dir: 'i-folder', img: 'i-image', vid: 'i-video', aud: 'i-music', pdf: 'i-doc', txt: 'i-doc', zip: 'i-archive', qsc: 'i-shield', vault: 'i-vault', doc: 'i-doc', file: 'i-file' };
+
+// ------------------------------------------------------------------ bytes
+
+export const utf8 = (s) => new TextEncoder().encode(String(s));
+export const fromUtf8 = (b) => new TextDecoder().decode(b);
+export function b64(bytes) { let s = ''; const b = new Uint8Array(bytes); for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000)); return btoa(s); }
+export function unb64(s) { try { const t = atob(s); const b = new Uint8Array(t.length); for (let i = 0; i < t.length; i++) b[i] = t.charCodeAt(i); return b; } catch { return null; } }
+export function hex(bytes) { return Array.from(new Uint8Array(bytes), (x) => x.toString(16).padStart(2, '0')).join(''); }
+export function wipe(b) { if (b && b.fill) b.fill(0); }
+export async function randomBytes(n) { return new Uint8Array(await invoke('random_bytes', { n })); }
+export function sameBytes(a, b) { if (!a || !b || a.length !== b.length) return false; let x = 0; for (let i = 0; i < a.length; i++) x |= a[i] ^ b[i]; return x === 0; }
+
+// ------------------------------------------------------------------ engine calls
+
+export function parseJson(s) { try { return typeof s === 'string' ? JSON.parse(s) : s || {}; } catch { return { ok: false, code: 'internal', message: String(s) }; } }
+
+export class Reply {
+  constructor(json, ro = []) { this.json = json || {}; this.ro = ro; }
+  get ok() { return this.json.ok === true; }
+  get code() { return this.json.code || ''; }
+  get message() { return this.json.message || ''; }
+  get error() { return errorText(this.code, this.message); }
+  static fail(code, message = '') { return new Reply({ ok: false, code, message }); }
+}
+
+let jobSeq = 1;
+export const newJobId = () => jobSeq++;
+
+const progressFns = new Map();
+on('qs-progress', (p) => { const f = progressFns.get(p.job); if (f) f(p.done, p.total); });
+export function onProgress(job, fn) { progressFns.set(job, fn); return () => progressFns.delete(job); }
+
+/** One engine call: non-secret arguments as JSON, secrets as blobs, files by index. */
+export class Call {
+  constructor(method) { this.method = method; this.args = {}; this.blobs = []; this.files = []; }
+  put(k, v) { if (v !== undefined && v !== null) this.args[k] = v; return this; }
+  blob(k, bytes) {
+    if (bytes && bytes.length !== undefined) { this.args[k] = this.blobs.length; this.blobs.push(Array.from(bytes)); }
+    return this;
+  }
+  blobIndex(bytes) { if (!bytes) return -1; this.blobs.push(Array.from(bytes)); return this.blobs.length - 1; }
+  file(k, path, mode = 'r') { this.args[k] = this.files.length; this.files.push({ path, mode }); return this; }
+  src(path, mode = 'rw?') { this.args.src = { fd: this.files.length }; this.files.push({ path, mode }); return this; }
+  srcUsb(t) { this.args.src = { usb: t.handle, start: t.start, size: t.size }; return this; }
+  srcInside(handle, path) { this.args.src = { inside: { handle, path } }; return this; }
+  context() {
+    const now = Math.floor(Date.now() / 1000);
+    noteTime(now);
+    this.args.context = { now, maxSeen: S.global.maxSeen || 0, online: false };
+    this.needOnline = true;
+    return this;
+  }
+  async run({ job, progress } = {}) {
+    // Whether Windows reports a network connection (a local query, no traffic).
+    if (this.needOnline) { try { this.args.context.online = await invoke('net_online'); } catch { this.args.context.online = false; } }
+    const id = job || (progress ? newJobId() : undefined);
+    const off = id && progress ? onProgress(id, progress) : null;
+    try {
+      const out = parseJson(await invoke('engine_call', { method: this.method, args: JSON.stringify(this.args), blobs: this.blobs, files: this.files, job: id ?? null }));
+      if (out.reply) return new Reply(out.reply, out.ro || []);
+      return new Reply(out);
+    } catch (e) {
+      return Reply.fail('host', hostError(e));
+    } finally {
+      if (off) off();
+      for (const b of this.blobs) b.fill(0);
+    }
+  }
+  async bytes() {
+    if (this.needOnline) { try { this.args.context.online = await invoke('net_online'); } catch { this.args.context.online = false; } }
+    try {
+      const r = await invoke('engine_bytes', { method: this.method, args: JSON.stringify(this.args), blobs: this.blobs, files: this.files });
+      const b = new Uint8Array(r);
+      return b.length ? b : null;
+    } catch {
+      return null;
+    } finally {
+      for (const b of this.blobs) b.fill(0);
+    }
+  }
+}
+
+/** Calls through the qs scheme: big bodies without the JSON IPC. */
+export function qsUrl(path) { return `http://qs.localhost/${S.info.token}/${path}`; }
+export function vaultUrl(handle, path) { return qsUrl(`v/${handle}/${encodeURIComponent(path)}`); }
+
+export async function callWithBody(method, args, body, blobs = []) {
+  const head = encodeURIComponent(JSON.stringify({ method, args: JSON.stringify(args), blobs: blobs.map((b) => Array.from(b)), files: [], job: null }));
+  try {
+    const r = await fetch(qsUrl('call'), { method: 'POST', headers: { 'x-call': head }, body });
+    const out = parseJson(await r.text());
+    return new Reply(out.reply || out, out.ro || []);
+  } catch (e) {
+    return Reply.fail('io', String(e));
+  }
+}
+
+export function noteTime(now) {
+  if ((S.global.maxSeen || 0) < now) { S.global.maxSeen = now; saveGlobal(); }
+}
+
+export const tz = () => -new Date().getTimezoneOffset();
+
+// ------------------------------------------------------------------ persistence
+
+async function readState(name) {
+  try { const t = await invoke('state_read', { name }); return t ? JSON.parse(t) : null; } catch { return null; }
+}
+async function writeState(name, value) {
+  try { await invoke('state_write', { name, text: JSON.stringify(value) }); } catch (e) { console.warn('state', name, e); }
+}
+
+const pfx = () => (S.profile === 'decoy' ? 'decoy-' : 'main-');
+let globalTimer = null, profileTimer = null;
+export function saveGlobal() { clearTimeout(globalTimer); globalTimer = setTimeout(() => writeState('global.json', S.global), 150); }
+export function saveProfile() {
+  clearTimeout(profileTimer);
+  profileTimer = setTimeout(() => {
+    writeState(pfx() + 'prefs.json', S.prefs);
+    writeState(pfx() + 'containers.json', S.containers);
+    writeState(pfx() + 'contacts.json', S.contacts);
+    writeState(pfx() + 'favorites.json', S.favorites);
+    writeState(pfx() + 'attempts.json', S.attempts);
+  }, 150);
+}
+
+export const GLOBAL_DEFAULTS = {
+  secretKind: '', // 'pin' | 'pattern' | 'password' | 'none' ('' = not set up yet)
+  pinSalt: '', pinHash: '', duressSalt: '', duressHash: '',
+  failCount: 0, lockUntil: 0,
+  activationFails: 0, activationLockUntil: 0,
+  autoLockMs: 5 * 60_000, lockOnLeave: false, lockOnWindowsLock: true, closeVaultsOnLock: true,
+  idleCloseMinutes: 0, protectScreen: true, disguised: false, calcCode: '',
+  logAttempts: true, maxSeen: 0, helloLock: false, helloLockBlob: '',
+  closeToTray: false, askOnClose: true, splashSeen: false,
+};
+export const PREFS_DEFAULTS = { sortBy: 'name', sortDesc: false, gridView: false, showHidden: true, recentFirst: true };
+
+export async function loadGlobal() {
+  S.global = Object.assign({}, GLOBAL_DEFAULTS, (await readState('global.json')) || {});
+}
+
+export async function loadProfile(profile) {
+  S.profile = profile;
+  const p = pfx();
+  S.prefs = Object.assign({}, PREFS_DEFAULTS, (await readState(p + 'prefs.json')) || {});
+  S.containers = (await readState(p + 'containers.json')) || [];
+  S.contacts = (await readState(p + 'contacts.json')) || [];
+  S.favorites = (await readState(p + 'favorites.json')) || {};
+  S.attempts = (await readState(p + 'attempts.json')) || [];
+}
+
+export async function secretRead(name) {
+  try { const b = new Uint8Array(await invoke('secret_read', { name: pfx() + name })); return b.length ? b : null; } catch { return null; }
+}
+export async function secretWrite(name, data) { await invoke('secret_write', { name: pfx() + name, data: Array.from(data) }); }
+export async function secretRemove(name) { try { await invoke('secret_remove', { name: pfx() + name }); } catch { /* none */ } }
+
+export function logAttempt(kind, target = '') {
+  if (!S.global.logAttempts) return;
+  S.attempts.unshift({ t: Date.now(), k: kind, n: target });
+  S.attempts.splice(200);
+  saveProfile();
+}
+
+// ------------------------------------------------------------------ known containers
+
+/** A container known to the app: a file of this PC, or a partition of a USB drive. */
+export function rememberContainer(c) {
+  const i = S.containers.findIndex((x) => x.key === c.key);
+  const now = Date.now();
+  const entry = Object.assign({ added: now }, i >= 0 ? S.containers[i] : {}, c, { opened: now });
+  if (i >= 0) S.containers.splice(i, 1);
+  S.containers.unshift(entry);
+  S.containers.splice(100);
+  saveProfile();
+  return entry;
+}
+export function forgetContainer(key) {
+  const i = S.containers.findIndex((x) => x.key === key);
+  if (i >= 0) S.containers.splice(i, 1);
+  delete S.favorites[key];
+  saveProfile();
+}
+export const fileKey = (path) => 'file:' + String(path).toLowerCase();
+
+// ------------------------------------------------------------------ toasts and dialogs
+
+let toastSeq = 1;
+export function toast(text, kind = 'info', ms = 3800) {
+  const id = toastSeq++;
+  S.toasts.push({ id, text, kind });
+  setTimeout(() => { const i = S.toasts.findIndex((t) => t.id === id); if (i >= 0) S.toasts.splice(i, 1); }, ms);
+}
+export const fail = (text) => toast(text, 'error', 6000);
+
+let dlgSeq = 1;
+/** A dialog drawn by App: resolves with the button's value (or null). */
+export function dialog(opts) {
+  return new Promise((resolve) => {
+    S.dialogs.push(Object.assign({ id: dlgSeq++, resolve, buttons: [] }, opts));
+  });
+}
+export function closeDialog(d, value) {
+  const i = S.dialogs.indexOf(d);
+  if (i >= 0) S.dialogs.splice(i, 1);
+  d.resolve(value);
+}
+export async function ask(title, text, ok = 'متابعة', { danger = false, cancel = 'إلغاء', icon = '' } = {}) {
+  const v = await dialog({ title, text, icon, buttons: [{ label: cancel, value: false, kind: 'secondary' }, { label: ok, value: true, kind: danger ? 'danger' : 'primary' }] });
+  return v === true;
+}
+export async function inform(title, text, ok = 'حسناً') {
+  await dialog({ title, text, buttons: [{ label: ok, value: true, kind: 'primary' }] });
+}
+/** A text field in a dialog. */
+export async function promptText(title, { label = '', value = '', password = false, ok = 'حفظ', placeholder = '', text = '', validate = null } = {}) {
+  const v = await dialog({ title, text, input: { label, value, password, placeholder, validate }, buttons: [{ label: 'إلغاء', value: null, kind: 'secondary' }, { label: ok, value: 'ok', kind: 'primary' }] });
+  return v;
+}
+
+// ------------------------------------------------------------------ native file pickers
+
+const D = () => T.dialog;
+export async function pickFiles({ multiple = true, title = 'اختر ملفات', filters } = {}) {
+  const r = await D().open({ multiple, directory: false, title, filters });
+  if (!r) return [];
+  return Array.isArray(r) ? r : [r];
+}
+export async function pickFolder(title = 'اختر مجلداً') {
+  const r = await D().open({ multiple: false, directory: true, title });
+  return r || null;
+}
+export async function saveAs({ defaultPath = '', title = 'حفظ باسم', filters } = {}) {
+  const r = await D().save({ defaultPath, title, filters });
+  return r || null;
+}
+
+// ------------------------------------------------------------------ jobs
+
+/** A long operation in the jobs list: `work(job)` gets the job (its id for engine calls). */
+export function startJob(title, work, { kind = 'copy', total = 0, quiet = false } = {}) {
+  const job = reactive({ id: newJobId(), title, kind, done: 0, total, state: 'running', error: '', detail: '', started: Date.now(), result: null });
+  S.jobs.unshift(job);
+  const off = onProgress(job.id, (d, t) => { job.done = job.base + d; if (t && !job.fixedTotal) job.total = Math.max(job.total, job.base + t); });
+  job.base = 0;
+  const p = (async () => {
+    try {
+      const r = await work(job);
+      if (job.state === 'cancelled') return null;
+      job.state = 'done';
+      job.result = r ?? null;
+      if (!quiet) toast(`اكتمل: ${title}`, 'ok');
+      return r;
+    } catch (e) {
+      if (job.state === 'cancelled' || (e && e.code === 'cancelled')) { job.state = 'cancelled'; return null; }
+      job.state = 'failed';
+      job.error = e && e.text ? e.text : String(e && e.message ? e.message : e);
+      fail(`${title}: ${job.error}`);
+      return null;
+    } finally {
+      off();
+      setTimeout(() => { if (job.state === 'done') { const i = S.jobs.indexOf(job); if (i >= 0) S.jobs.splice(i, 1); } }, 60_000);
+    }
+  })();
+  job.promise = markRaw(p);
+  return job;
+}
+export async function pauseJob(job, paused) { job.state = paused ? 'paused' : 'running'; await invoke('job_pause', { job: job.id, paused }); }
+export async function cancelJob(job) { job.state = 'cancelled'; await invoke('job_cancel', { job: job.id }); }
+export const runningJobs = () => S.jobs.filter((j) => j.state === 'running' || j.state === 'paused');
+
+/** Throws a job-friendly error from a failed reply. */
+export function check(r) {
+  if (r.ok) return r;
+  const e = new Error(r.error);
+  e.code = r.code;
+  e.text = r.error;
+  throw e;
+}
+
+// ------------------------------------------------------------------ navigation
+
+let viewSeq = 1;
+export function go(name, props = {}) { S.stack.push({ name, props, key: viewSeq++ }); }
+export function back() { S.stack.pop(); }
+export function replace(name, props = {}) { S.stack.pop(); go(name, props); }
+export function tab(name) { S.tab = name; S.stack = []; }
+export function top() { return S.stack[S.stack.length - 1] || null; }
+
+// ------------------------------------------------------------------ sessions (open vaults)
+
+export function sessionOf(handle) { return S.sessions.find((s) => s.handle === handle) || null; }
+
+export async function refreshInfo(s) {
+  try {
+    const j = parseJson(await invoke('vault_info', { handle: s.handle }));
+    if (j.ok) s.info = j;
+  } catch { /* closed */ }
+}
+
+export async function closeSession(s, { quiet = false } = {}) {
+  try {
+    if (s.mount) await invoke('unmount_vault', { handle: s.handle, force: true });
+    await invoke('vault_close', { handle: s.handle });
+    if (s.usbHandle && s.ownsUsb) await new Call('usb.close').put('handle', s.usbHandle).run();
+  } catch { /* already closed */ }
+  const i = S.sessions.indexOf(s);
+  if (i >= 0) S.sessions.splice(i, 1);
+  S.stack = S.stack.filter((v) => !(v.props && v.props.handle === s.handle));
+  if (!quiet) toast(`أُقفلت «${s.title}»`);
+}
+
+export async function closeAllSessions() {
+  try { await invoke('vault_close_all'); } catch { /* none */ }
+  S.sessions.splice(0);
+  S.stack = S.stack.filter((v) => !(v.props && v.props.handle));
+}
+
+// ------------------------------------------------------------------ lock codes
+
+export async function hashSecret(secret, saltB64) {
+  const salt = saltB64 ? unb64(saltB64) : await randomBytes(32);
+  const h = new Uint8Array(await invoke('pin_hash', { pin: Array.from(utf8(secret)), salt: Array.from(salt) }));
+  return { salt: b64(salt), hash: b64(h) };
+}
+
+export async function setSecret(kind, secret) {
+  const { salt, hash } = await hashSecret(secret);
+  // A new main code equal to the duress code would make the duress code useless.
+  if (S.global.duressHash && (await checkHash(secret, S.global.duressSalt, S.global.duressHash))) { S.global.duressSalt = ''; S.global.duressHash = ''; }
+  Object.assign(S.global, { secretKind: kind, pinSalt: salt, pinHash: hash, failCount: 0, lockUntil: 0 });
+  saveGlobal();
+}
+
+export async function checkHash(secret, salt, hash) {
+  if (!salt || !hash) return false;
+  const h = await hashSecret(secret, salt);
+  return sameBytes(unb64(h.hash), unb64(hash));
+}
+
+/** 'main', 'duress' or '' (wrong). */
+export async function whichCode(secret) {
+  if (await checkHash(secret, S.global.pinSalt, S.global.pinHash)) return 'main';
+  if (await checkHash(secret, S.global.duressSalt, S.global.duressHash)) return 'duress';
+  return '';
+}
+
+/** Seconds to wait after `fails` wrong codes (as on Android). */
+export function lockDelay(fails) {
+  if (fails < 5) return 0;
+  return Math.min(3600, 30 * 2 ** Math.min(fails - 5, 7));
+}
+
+// ------------------------------------------------------------------ misc
+
+export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+export function debounce(fn, ms) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }
+
+export async function copyText(text, clearAfter = 0) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast('نُسخ إلى الحافظة');
+    if (clearAfter) setTimeout(async () => { try { if ((await navigator.clipboard.readText()) === text) await navigator.clipboard.writeText(''); } catch { /* lost focus */ } }, clearAfter);
+  } catch { fail('تعذّر النسخ إلى الحافظة'); }
+}
+
+/** A QR picture (data: URL) for text, with the vendored generator. */
+export function qrDataUrl(text, cell = 6, margin = 4) {
+  // Cards, links and messages are base45: alphanumeric mode holds them compactly.
+  const alnum = /^[0-9A-Z $%*+\-./:]*$/.test(text);
+  const qr = window.qrcode(0, text.length > 3000 ? 'L' : 'M');
+  if (alnum) qr.addData(text, 'Alphanumeric');
+  else {
+    let s = '';
+    for (const b of utf8(text)) s += String.fromCharCode(b);
+    qr.addData(s, 'Byte');
+  }
+  qr.make();
+  const n = qr.getModuleCount();
+  const size = (n + margin * 2) * cell;
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const g = c.getContext('2d');
+  g.fillStyle = '#fff';
+  g.fillRect(0, 0, size, size);
+  g.fillStyle = '#000';
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (qr.isDark(y, x)) g.fillRect((x + margin) * cell, (y + margin) * cell, cell, cell);
+  return c.toDataURL('image/png');
+}
+
+/** Text of a QR code in a picture file of this PC (or null). */
+export async function readQrFromFile(path) {
+  try {
+    const bytes = new Uint8Array(await invoke('fs_read', { path, max: 32 << 20 }));
+    const img = await createImageBitmap(new Blob([bytes]));
+    const c = document.createElement('canvas');
+    const scale = Math.min(1, 1600 / Math.max(img.width, img.height));
+    c.width = Math.round(img.width * scale); c.height = Math.round(img.height * scale);
+    const g = c.getContext('2d');
+    g.drawImage(img, 0, 0, c.width, c.height);
+    const d = g.getImageData(0, 0, c.width, c.height);
+    const r = window.jsQR(d.data, d.width, d.height, { inversionAttempts: 'attemptBoth' });
+    return r ? r.data : null;
+  } catch { return null; }
+}
+
+/** Packs keyfiles for the engine: (u32 length | bytes)* of each file's contents. */
+export async function packKeyfiles(paths) {
+  if (!paths || !paths.length) return null;
+  const parts = [];
+  for (const p of paths) {
+    const st = await invoke('fs_stat', { path: p });
+    if (st.dir) {
+      const w = await invoke('fs_walk', { path: p, max: 2000 });
+      for (const it of w.items) if (!it.dir) parts.push(new Uint8Array(await invoke('fs_read', { path: winJoin(p, it.rel.replaceAll('/', '\\')), max: 1 << 20 })));
+    } else parts.push(new Uint8Array(await invoke('fs_read', { path: p, max: 1 << 20 })));
+  }
+  let len = 0;
+  for (const b of parts) len += 4 + b.length;
+  const out = new Uint8Array(len);
+  const dv = new DataView(out.buffer);
+  let o = 0;
+  for (const b of parts) { dv.setUint32(o, b.length, true); o += 4; out.set(b, o); o += b.length; wipe(b); }
+  return out;
+}
