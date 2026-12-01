@@ -1,15 +1,20 @@
-//! Release step for Windows: writes the activation pepper into QsCrypt.exe.
+//! Release step: writes the activation pepper into QsCrypt.exe, or into the
+//! engine libraries of an Android APK.
 //!
 //! The fonts are sealed with Argon2id(activation code + pepper). The pepper
 //! is kept with the signing key, never in the repository. This tool finds the
-//! slot of `core/crates/qscrypt-ffi/src/pepper.rs` in the built exe (its
-//! 16-byte marker must appear exactly once), writes the pepper there masked,
-//! and overwrites the marker, exactly like `android/tools/pepper.py` does for
-//! the APK's library.
+//! slot of `core/crates/qscrypt-ffi/src/pepper.rs` (its 16-byte marker must
+//! appear exactly once), writes the pepper there masked, and overwrites the
+//! marker, like `android/tools/pepper.py`.
 //!
-//!     qs-pepper <QsCrypt.exe> --pepper-file <QS_ACTIVATION_PEPPER.txt> [--out <file>]
+//!     qs-pepper <QsCrypt.exe | app.apk> --pepper-file <QS_ACTIVATION_PEPPER.txt> [--out <file>]
 //!
-//! The pepper file holds 64 hex digits (32 bytes). Without --out the exe is
+//! An APK (a zip) gets the pepper in every `lib/*/libqscrypt_ffi.so`, which
+//! is stored uncompressed, so the layout stays and only the entries' CRCs
+//! change. Sign the APK afterwards: the old signature no longer matches
+//! (android/finish-apk.bat does both).
+//!
+//! The pepper file holds 64 hex digits (32 bytes). Without --out the file is
 //! changed in place (through a temporary file, so a failure leaves it intact).
 
 use std::process::ExitCode;
@@ -93,6 +98,80 @@ pub fn patch(data: &mut [u8], pepper: &[u8; 32]) -> Result<usize, String> {
     Ok(at)
 }
 
+fn crc32(data: &[u8]) -> u32 {
+    let mut table = [0u32; 256];
+    for (i, t) in table.iter_mut().enumerate() {
+        let mut c = i as u32;
+        for _ in 0..8 {
+            c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+        }
+        *t = c;
+    }
+    let mut c = !0u32;
+    for &b in data {
+        c = table[((c ^ b as u32) & 0xFF) as usize] ^ (c >> 8);
+    }
+    !c
+}
+
+fn le16(d: &[u8], at: usize) -> Result<usize, String> {
+    d.get(at..at + 2).map(|b| u16::from_le_bytes([b[0], b[1]]) as usize).ok_or_else(|| "broken zip".to_string())
+}
+
+fn le32(d: &[u8], at: usize) -> Result<usize, String> {
+    d.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize).ok_or_else(|| "broken zip".to_string())
+}
+
+fn put32(d: &mut [u8], at: usize, v: u32) {
+    d[at..at + 4].copy_from_slice(&v.to_le_bytes());
+}
+
+/// Writes the pepper into every engine library of an APK and fixes their
+/// CRCs (local header, central directory, data descriptor). Returns how many.
+pub fn patch_apk(data: &mut [u8], pepper: &[u8; 32]) -> Result<usize, String> {
+    let eocd = (0..data.len().saturating_sub(21)).rev().find(|&i| &data[i..i + 4] == b"PK\x05\x06").ok_or("not a zip file")?;
+    let count = le16(data, eocd + 10)?;
+    let mut p = le32(data, eocd + 16)?;
+    let mut done = 0;
+    for _ in 0..count {
+        if data.get(p..p + 4) != Some(&b"PK\x01\x02"[..]) {
+            return Err("broken central directory".into());
+        }
+        let method = le16(data, p + 10)?;
+        let csize = le32(data, p + 20)?;
+        let usize_ = le32(data, p + 24)?;
+        let (nlen, xlen, clen) = (le16(data, p + 28)?, le16(data, p + 30)?, le16(data, p + 32)?);
+        let lho = le32(data, p + 42)?;
+        let name = String::from_utf8_lossy(data.get(p + 46..p + 46 + nlen).ok_or("broken zip")?).into_owned();
+        if name.starts_with("lib/") && name.ends_with("/libqscrypt_ffi.so") {
+            if method != 0 {
+                return Err(format!("{name} is compressed; expected stored"));
+            }
+            if data.get(lho..lho + 4) != Some(&b"PK\x03\x04"[..]) {
+                return Err(format!("{name}: broken local header"));
+            }
+            let start = lho + 30 + le16(data, lho + 26)? + le16(data, lho + 28)?;
+            let end = start.checked_add(usize_).filter(|&e| e <= data.len()).ok_or("broken zip")?;
+            patch(&mut data[start..end], pepper).map_err(|e| format!("{name}: {e}"))?;
+            let crc = crc32(&data[start..end]);
+            put32(data, lho + 14, crc);
+            put32(data, p + 16, crc);
+            if le16(data, lho + 6)? & 8 != 0 {
+                let d = start + csize;
+                let at = if data.get(d..d + 4) == Some(&b"PK\x07\x08"[..]) { d + 4 } else { d };
+                put32(data, at, crc);
+            }
+            eprintln!("  {name}: pepper written");
+            done += 1;
+        }
+        p += 46 + nlen + xlen + clen;
+    }
+    if done == 0 {
+        return Err("no engine library in this APK".into());
+    }
+    Ok(done)
+}
+
 fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut exe = None;
@@ -114,12 +193,13 @@ fn run() -> Result<(), String> {
         }
         i += 1;
     }
-    let exe = exe.ok_or("usage: qs-pepper <QsCrypt.exe> --pepper-file <file> [--out <file>]")?;
+    let exe = exe.ok_or("usage: qs-pepper <QsCrypt.exe | app.apk> --pepper-file <file> [--out <file>]")?;
     let pepper_file = pepper_file.ok_or("--pepper-file is required")?;
     let text = std::fs::read_to_string(&pepper_file).map_err(|e| format!("{pepper_file}: {e}"))?;
     let pepper = parse_pepper(&text)?;
     let mut data = std::fs::read(&exe).map_err(|e| format!("{exe}: {e}"))?;
-    let at = patch(&mut data, &pepper)?;
+    let is_apk = data.starts_with(b"PK\x03\x04");
+    let at = if is_apk { patch_apk(&mut data, &pepper)? } else { patch(&mut data, &pepper)? };
     let dest = out.unwrap_or_else(|| exe.clone());
     let tmp = format!("{dest}.pepper-tmp");
     std::fs::write(&tmp, &data).map_err(|e| format!("{tmp}: {e}"))?;
@@ -127,7 +207,11 @@ fn run() -> Result<(), String> {
         let _ = std::fs::remove_file(&tmp);
         format!("{dest}: {e}")
     })?;
-    eprintln!("pepper written at offset 0x{at:x} of {dest}");
+    if is_apk {
+        eprintln!("pepper written into {at} engine libraries of {dest} (sign it now)");
+    } else {
+        eprintln!("pepper written at offset 0x{at:x} of {dest}");
+    }
     Ok(())
 }
 
@@ -168,6 +252,88 @@ mod tests {
         assert!(d[..1000].iter().all(|&b| b == 0x5A) && d[1048..].iter().all(|&b| b == 0x5A));
         // A second run refuses: the marker is gone.
         assert!(patch(&mut d, &pepper).is_err());
+    }
+
+    /// A minimal zip: entries stored (method 0), the second with a data descriptor.
+    fn zip(entries: &[(&str, Vec<u8>, bool)]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut central = Vec::new();
+        for (name, body, descriptor) in entries {
+            let lho = out.len() as u32;
+            let crc = crc32(body);
+            let flags: u16 = if *descriptor { 8 } else { 0 };
+            out.extend_from_slice(b"PK\x03\x04");
+            out.extend_from_slice(&20u16.to_le_bytes());
+            out.extend_from_slice(&flags.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&[0; 4]);
+            out.extend_from_slice(&(if *descriptor { 0 } else { crc }).to_le_bytes());
+            out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(name.as_bytes());
+            out.extend_from_slice(body);
+            if *descriptor {
+                out.extend_from_slice(b"PK\x07\x08");
+                out.extend_from_slice(&crc.to_le_bytes());
+                out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+                out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            }
+            central.extend_from_slice(b"PK\x01\x02");
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&flags.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&[0; 4]);
+            central.extend_from_slice(&crc.to_le_bytes());
+            central.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            central.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            central.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            central.extend_from_slice(&[0; 12]);
+            central.extend_from_slice(&lho.to_le_bytes());
+            central.extend_from_slice(name.as_bytes());
+        }
+        let cd = out.len() as u32;
+        out.extend_from_slice(&central);
+        out.extend_from_slice(b"PK\x05\x06");
+        out.extend_from_slice(&[0; 4]);
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(central.len() as u32).to_le_bytes());
+        out.extend_from_slice(&cd.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
+    #[test]
+    fn finishes_an_apk_and_fixes_its_crcs() {
+        let mut apk = zip(&[
+            ("AndroidManifest.xml", vec![1, 2, 3], false),
+            ("lib/arm64-v8a/libqscrypt_ffi.so", image(), false),
+            ("lib/armeabi-v7a/libqscrypt_ffi.so", image(), true),
+        ]);
+        let pepper = [0x42u8; 32];
+        assert_eq!(patch_apk(&mut apk, &pepper).unwrap(), 2);
+        assert!(find_all(&apk, MARKER).is_empty(), "both markers gone");
+        // Every CRC in the archive matches its entry again (as Android checks).
+        let eocd = apk.len() - 22;
+        let mut p = le32(&apk, eocd + 16).unwrap();
+        for _ in 0..3 {
+            let crc = le32(&apk, p + 16).unwrap() as u32;
+            let size = le32(&apk, p + 24).unwrap();
+            let nlen = le16(&apk, p + 28).unwrap();
+            let lho = le32(&apk, p + 42).unwrap();
+            let flags = le16(&apk, lho + 6).unwrap();
+            let start = lho + 30 + le16(&apk, lho + 26).unwrap() + le16(&apk, lho + 28).unwrap();
+            assert_eq!(crc32(&apk[start..start + size]), crc);
+            let local = if flags & 8 != 0 { le32(&apk, start + size + 4).unwrap() } else { le32(&apk, lho + 14).unwrap() };
+            assert_eq!(local as u32, crc);
+            p += 46 + nlen;
+        }
+        // Done once only.
+        assert!(patch_apk(&mut apk, &pepper).is_err());
+        assert!(patch_apk(&mut zip(&[("classes.dex", vec![0; 10], false)]), &pepper).is_err());
     }
 
     #[test]
