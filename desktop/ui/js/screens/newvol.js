@@ -5,7 +5,7 @@ import { ref, reactive, computed, watch } from '../vendor/vue.esm-browser.prod.j
 import * as C from '../core.js';
 import { S, invoke } from '../core.js';
 import { strength } from '../ui.js';
-import { newProtection, policyOf, recipientCards, showRecoveryKey, ProtectionEditor, summary, myPublic } from './protect.js';
+import { newProtection, policyOf, recipientCards, showRecoveryKey, ProtectionEditor, summary, myPublic, addPaired, addSharedKeys } from './protect.js';
 import { addSession } from './unlock.js';
 
 const MIB = 1024 * 1024;
@@ -100,6 +100,7 @@ export const NewVolume = {
           c.put('method', f.method).put('vhd', !props.usb).put('description', 'QsCrypt').blob('password', pw);
         } else {
           c.blob('password', f.pw ? pw : null).put('recovery', prot.recovery).put('recipients', await recipientCards(prot)).put('policy', policyOf(prot));
+          await addPaired(c, prot.recipients);
           if (prot.duress && prot.duressPassword) c.blob('duress', C.utf8(prot.duressPassword));
         }
         if (props.usb) c.srcUsb(props.usb); else c.src(f.path, 'new');
@@ -122,7 +123,7 @@ export const NewVolume = {
       }
       busy.value = { title: 'فتح الحاوية', done: 0, total: 0 };
       const o = new C.Call('volume.open').put('readOnly', false).put('tz', C.tz()).put('format', format.value.toLowerCase()).put('pim', parseInt(f.pim, 10) || 0).put('prf', vc.value ? f.prf : 0);
-      if (qs.value && !f.pw) o.put('unlock', 'identity').blob('identity', await C.secretRead('identity'));
+      if (qs.value && !f.pw) { o.put('unlock', 'identity').blob('identity', await C.secretRead('identity')); await addSharedKeys(o); }
       else o.put('unlock', 'password').blob('password', C.utf8(f.pw)).blob('keyfiles', vc.value ? await C.packKeyfiles(f.keyfiles) : null);
       if (f.hidden && vc.value) o.put('protectHidden', true).blob('hiddenPassword', C.utf8(f.hpw)).put('hiddenPim', parseInt(f.hpim, 10) || 0).blob('hiddenKeyfiles', await C.packKeyfiles(f.hkeyfiles));
       o.context();

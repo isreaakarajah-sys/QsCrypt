@@ -96,7 +96,7 @@ export const Link = {
       if (!dest) return;
       await invoke('fs_mkdirs', { path: C.winJoin(S.info.dataDir, 'spool') });
       const tmp = C.winJoin(S.info.dataDir, 'spool\\contacts-' + Date.now() + '.json');
-      const body = C.utf8(JSON.stringify({ type: 'qscrypt-contacts', v: 1, contacts: S.contacts.map((c) => ({ name: c.name, card: c.card, safety: c.safety, fingerprint: c.fingerprint, signKey: c.signKey, signKeys: c.signKeys || [], verified: !!c.verified, added: c.added || Date.now() })) }));
+      const body = C.utf8(JSON.stringify({ type: 'qscrypt-contacts', v: 1, contacts: S.contacts.filter((c) => c.card).map((c) => ({ name: c.name, card: c.card, safety: c.safety, fingerprint: c.fingerprint, signKey: c.signKey, signKeys: c.signKeys || [], verified: !!c.verified, added: c.added || Date.now() })) }));
       try {
         const w = await fetch(C.qsUrl('write'), { method: 'POST', headers: { 'x-path': encodeURIComponent(tmp), 'x-mode': 'trunc' }, body });
         if (!w.ok) { C.fail('تعذّر التجهيز'); return; }

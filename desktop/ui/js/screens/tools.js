@@ -4,7 +4,7 @@
 import { ref, reactive, computed, onMounted, onBeforeUnmount } from '../vendor/vue.esm-browser.prod.js';
 import * as C from '../core.js';
 import { S, invoke } from '../core.js';
-import { newProtection, policyOf, recipientCards, showRecoveryKey, ProtectionEditor, myPublic, myCard, signerName } from './protect.js';
+import { newProtection, policyOf, recipientCards, showRecoveryKey, ProtectionEditor, myPublic, myCard, signerName, addPaired, addSharedKeys, hasPairKeys } from './protect.js';
 import { withSource } from './unlock.js';
 import { PRFS } from './unlock.js';
 
@@ -103,6 +103,7 @@ export const QscEncrypt = {
             .file('in', f.path, 'r').file('out', out, 'new');
           if (duress) c.blob('duress', C.utf8(duress));
           if (identity) c.put('sign', true).blob('identity', identity.slice());
+          await addPaired(c, prot.recipients);
           const r = await c.run({ job: job.id });
           if (!r.ok) { invoke('fs_remove', { path: out }).catch(() => {}); if (r.code === 'cancelled') { job.state = 'cancelled'; break; } C.check(r); }
           outs.push(out);
@@ -156,12 +157,12 @@ export const QscOpen = {
       const r = await new C.Call('qsc.inspect').file('in', props.path, 'r').run();
       info.value = r.ok ? r.json : { error: r.error };
       hasId.value = !!(await C.secretRead('identity'));
-      if (r.ok && r.json.policy && r.json.policy.recipients && hasId.value && !r.json.policy.passwordSlots) mode.value = 'identity';
+      if (r.ok && r.json.policy && (r.json.policy.recipients || r.json.policy.shared) && (hasId.value || hasPairKeys()) && !r.json.policy.passwordSlots) mode.value = 'identity';
     });
     const isContainer = computed(() => info.value && info.value.container);
     async function unlockCall(method) {
       const c = new C.Call(method).put('unlock', mode.value);
-      if (mode.value === 'identity') c.blob('identity', await C.secretRead('identity'));
+      if (mode.value === 'identity') { c.blob('identity', await C.secretRead('identity')); await addSharedKeys(c); }
       else c.blob('password', C.utf8(mode.value === 'recovery' ? pw.value.trim() : pw.value));
       return c.context();
     }
@@ -407,9 +408,10 @@ export const Messages = {
     const seal = async () => {
       err.value = ''; out.value = null; busy.value = true;
       try {
-        const cards = to.value.map((c) => c.card);
-        if (cards.length) { const mine = await myCard(); if (mine) cards.push(mine); }
+        const cards = to.value.filter((c) => c.card).map((c) => c.card);
+        if (to.value.length) { const mine = await myCard(); if (mine) cards.push(mine); }
         const c = new C.Call('msg.seal').blob('text', C.utf8(text.value)).put('recipients', cards);
+        await addPaired(c, to.value);
         if (pw.value) c.blob('password', C.utf8(pw.value));
         if (sign.value) { const id = await C.secretRead('identity'); if (id) c.put('sign', true).blob('identity', id); }
         const r = await c.run();
@@ -430,7 +432,12 @@ export const Messages = {
         let r = null;
         if (!pw.value) {
           const id = await C.secretRead('identity');
-          if (id) r = await new C.Call('msg.open').put('text', input.value).put('unlock', 'identity').blob('identity', id).context().run();
+          if (id || hasPairKeys()) {
+            const call = new C.Call('msg.open').put('text', input.value).put('unlock', 'identity');
+            if (id) call.blob('identity', id);
+            await addSharedKeys(call);
+            r = await call.context().run();
+          }
         }
         if (!r || !r.ok) {
           if (!pw.value) { err.value = r ? r.error : 'اكتب كلمة المرور'; return; }
@@ -530,7 +537,14 @@ export const BackupView = {
       busy.value = true;
       try {
         const id = await C.secretRead('identity');
-        const data = C.utf8(JSON.stringify({ v: 1, app: 'QsCrypt desktop', containers: S.containers, contacts: S.contacts, prefs: S.prefs, identity: id ? C.b64(id) : '' }));
+        // Keys shared through a short code go in raw (the backup is encrypted): DPAPI ties them to this Windows account.
+        const contacts = [];
+        for (const c of S.contacts) {
+          const x = { ...c };
+          if (c.pair) { const k = await C.secretRead('pair-' + c.pair); if (k) { x.pairKey = C.b64(k); C.wipe(k); } }
+          contacts.push(x);
+        }
+        const data = C.utf8(JSON.stringify({ v: 1, app: 'QsCrypt desktop', containers: S.containers, contacts, prefs: S.prefs, identity: id ? C.b64(id) : '' }));
         const out = await new C.Call('backup.seal').put('now', Math.floor(Date.now() / 1000)).blob('password', C.utf8(pw.value)).blob('data', data).bytes();
         if (!out) { C.fail('تعذّر إنشاء النسخة'); return; }
         const r = await fetch(C.qsUrl('write'), { method: 'POST', headers: { 'x-path': encodeURIComponent(dest), 'x-mode': 'trunc' }, body: out });
@@ -549,7 +563,13 @@ export const BackupView = {
       try { j = JSON.parse(C.fromUtf8(plain)); } catch { C.fail('ملف غير صالح'); return; }
       const merge = (dst, src, key) => { for (const x of src || []) if (!dst.some((y) => y[key] === x[key])) dst.push(x); };
       merge(S.containers, j.containers, 'key');
-      merge(S.contacts, j.contacts, 'fingerprint');
+      for (const x of j.contacts || []) {
+        if (x.pairKey) {
+          if (x.pair && !S.contacts.some((y) => y.fingerprint === x.fingerprint)) await C.secretWrite('pair-' + x.pair, C.unb64(x.pairKey));
+          delete x.pairKey;
+        }
+      }
+      merge(S.contacts, (j.contacts || []).filter((x) => x.card || x.pair), 'fingerprint');
       if (j.identity && !(await C.secretRead('identity'))) await C.secretWrite('identity', C.unb64(j.identity));
       C.saveProfile();
       C.inform('تم الاسترجاع', `أُضيفت ${(j.containers || []).length} خزنة و${(j.contacts || []).length} جهة اتصال${j.identity ? ' وهويتك' : ''} (ما كان موجوداً بقي كما هو).`);

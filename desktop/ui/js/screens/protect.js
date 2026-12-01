@@ -30,15 +30,51 @@ export function policyOf(p) {
   return o;
 }
 
-/** Cards of the chosen contacts (and mine, so I can open it too). */
+/** Cards of the chosen contacts (and mine, so I can open it too). A contact
+ *  added here with a short code has no card: its shared key goes in instead
+ *  (see addPaired). */
 export async function recipientCards(p) {
-  const cards = p.recipients.map((c) => c.card);
-  if (cards.length && p.includeMe) {
+  const cards = p.recipients.filter((c) => c.card).map((c) => c.card);
+  if (p.recipients.length && p.includeMe) {
     const mine = await myCard();
     if (mine) cards.push(mine);
   }
   return cards;
 }
+
+/** Contacts added with a short code (core pair.rs): the key this PC shares
+ *  with each lives with DPAPI as the secret "pair-<id>". */
+async function pairKey(c) {
+  if (!c || !c.pair) return null;
+  const k = await C.secretRead('pair-' + c.pair);
+  return k && k.length === 32 ? k : null;
+}
+
+/** Adds the shared keys of the chosen contacts that were added here with a short code. */
+export async function addPaired(call, contacts) {
+  const idx = [];
+  for (const c of contacts || []) {
+    if (c.card) continue;
+    const k = await pairKey(c);
+    if (k) { idx.push(call.blobIndex(k)); C.wipe(k); }
+  }
+  if (idx.length) call.put('shared', idx);
+  return call;
+}
+
+/** Adds every key shared through a short code, to open what those contacts sent. */
+export async function addSharedKeys(call) {
+  const idx = [];
+  for (const c of S.contacts) {
+    const k = await pairKey(c);
+    if (k) { idx.push(call.blobIndex(k)); C.wipe(k); }
+  }
+  if (idx.length) call.put('shared', idx);
+  return call;
+}
+
+/** Whether a contact was paired by a short code (so this PC can open what it sends). */
+export const hasPairKeys = () => S.contacts.some((c) => c.pair);
 
 /** The card I share: the linked group's (phone and PC) when linked, else this PC's own. */
 export async function myCard() {
@@ -98,10 +134,10 @@ export const ProtectionEditor = {
     };
     const pick = (c) => {
       const p = props.p;
-      const i = p.recipients.findIndex((x) => x.card === c.card);
+      const i = p.recipients.findIndex((x) => x.fingerprint === c.fingerprint);
       if (i >= 0) p.recipients.splice(i, 1); else p.recipients.push(c);
     };
-    const chosen = (c) => props.p.recipients.some((x) => x.card === c.card);
+    const chosen = (c) => props.p.recipients.some((x) => x.fingerprint === c.fingerprint);
     return { props, contacts, toggle, pick, chosen };
   },
   template: `<div class="rows">

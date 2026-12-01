@@ -4,6 +4,7 @@
 import { ref, computed, onMounted } from '../vendor/vue.esm-browser.prod.js';
 import * as C from '../core.js';
 import { S, invoke } from '../core.js';
+import { addSharedKeys, hasPairKeys } from './protect.js';
 
 export const PRFS = [{ value: 0, label: 'تلقائي' }, { value: 1, label: 'SHA-512' }, { value: 2, label: 'SHA-256' }, { value: 3, label: 'Whirlpool' }, { value: 4, label: 'RIPEMD-160' }];
 
@@ -70,7 +71,8 @@ export const Unlock = {
       const r = await withSource(new C.Call('volume.probe'), props, 'r').run();
       kind.value = r.ok ? r.json.kind : 'unknown';
       if (r.ok && r.json.size) size.value = r.json.size;
-      hasIdentity.value = !!(await C.secretRead('identity'));
+      // Our identity, or a key shared with a contact paired by a short code.
+      hasIdentity.value = !!(await C.secretRead('identity')) || hasPairKeys();
       if (fav.value && hello.value) setTimeout(openWithHello, 300);
     });
 
@@ -102,7 +104,7 @@ export const Unlock = {
         c.put('format', fmt).put('pim', Number(p.pim) || 0).put('prf', Number(p.prf) || 0).put('useBackup', useBackup.value);
         if (kind.value === 'qscrypt') {
           c.put('unlock', p.mode || 'password');
-          if (p.mode === 'identity') c.blob('identity', await C.secretRead('identity'));
+          if (p.mode === 'identity') { c.blob('identity', await C.secretRead('identity')); await addSharedKeys(c); }
           else c.blob('password', C.utf8(p.mode === 'recovery' ? p.pw.trim() : p.pw));
         } else {
           c.put('unlock', 'password').blob('password', C.utf8(p.pw));
