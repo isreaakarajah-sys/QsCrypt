@@ -11,12 +11,17 @@
 #   -NoDrives            build without whole-USB-drive access
 #   -NoMount             build without drive letters (Dokany)
 #   -NoDokany            do not download the Dokany installer
+#   -NoInstaller         only the portable zip, no Setup file
+#
+# Results in desktop\dist: QsCrypt-<version>-setup.exe (one file to install
+# QsCrypt, with the Dokany installer inside) and the portable zip.
 param(
   [string]$PepperFile = '',
   [string]$CodeFile = '',
   [switch]$NoDrives,
   [switch]$NoMount,
-  [switch]$NoDokany
+  [switch]$NoDokany,
+  [switch]$NoInstaller
 )
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
@@ -270,7 +275,63 @@ $zip = Join-Path $dist "$name.zip"
 if (Test-Path $zip) { Remove-Item -Force $zip }
 Compress-Archive -Path (Join-Path $pack '*') -DestinationPath $zip
 
+# Whether the Tauri 2 command line tool (cargo tauri) is installed.
+function Test-TauriCli {
+  $old = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try { $v = (& cargo tauri --version 2>$null) -join ' '; return ($LASTEXITCODE -eq 0 -and $v -match 'tauri-cli 2\.') } catch { return $false } finally { $ErrorActionPreference = $old }
+}
+
+$setup = $null
+if (-not $NoInstaller -and -not $PepperFile) {
+  Warn 'No Setup file without the pepper (it would stop at the activation screen).'
+} elseif (-not $NoInstaller) {
+  Step 'Building the Setup file (one file to install QsCrypt)'
+  if (-not (Test-TauriCli)) {
+    Write-Host 'Installing the Tauri command line tool, once (several minutes)...'
+    cargo install tauri-cli --version '^2.0.0' --locked
+    if ($LASTEXITCODE -ne 0 -or -not (Test-TauriCli)) { throw 'Installing tauri-cli failed (see the errors above).' }
+  }
+  $built = Join-Path $Desktop 'target\release\QsCrypt.exe'
+  $nsisOut = Join-Path $Desktop 'target\release\bundle\nsis'
+  if (Test-Path $nsisOut) { Remove-Item -Recurse -Force $nsisOut }
+  # Installed for the current user (no administrator rights), with Dokany's
+  # installer next to QsCrypt.exe, where Settings looks for it.
+  $res = ''
+  if (Test-Path (Join-Path $Desktop 'build\DokanSetup.exe')) { $res = ',"resources":{"../build/DokanSetup.exe":"DokanSetup.exe"}' }
+  $conf = Join-Path $Desktop 'target\installer.conf.json'
+  [IO.File]::WriteAllText($conf, '{"bundle":{"active":true,"targets":["nsis"],"publisher":"SaJedApps"' + $res + ',"windows":{"nsis":{"installMode":"currentUser"}}}}')
+  # Same exe as in the zip (no bundle-type patch), when this tauri-cli can skip it.
+  $extra = @()
+  $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+  try { if (((& cargo tauri bundle --help 2>$null) -join "`n") -match 'no-binary-patching') { $extra += '--no-binary-patching' } } catch {} finally { $ErrorActionPreference = $old }
+  # The tool may rewrite Cargo.toml's tauri features from tauri.conf.json (it
+  # would drop tray-icon): the file is put back as it was afterwards.
+  $manifest = Join-Path $Desktop 'src-tauri\Cargo.toml'
+  $manifestText = [IO.File]::ReadAllText($manifest)
+  # The bundler packs target\release\QsCrypt.exe: the finished copy (with the
+  # pepper) goes there for this step only, so the next build links a clean one.
+  Copy-Item $final $built -Force
+  try {
+    cargo tauri bundle --bundles nsis --config $conf @extra
+    if ($LASTEXITCODE -ne 0) { throw 'Building the Setup file failed (see the errors above).' }
+  } finally {
+    Remove-Item -Force $built -ErrorAction SilentlyContinue
+    if ([IO.File]::ReadAllText($manifest) -ne $manifestText) { [IO.File]::WriteAllText($manifest, $manifestText) }
+  }
+  $made = @(Get-ChildItem -LiteralPath $nsisOut -Filter '*-setup.exe' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending)
+  if (-not $made.Count) { throw "The Setup file was not found in $nsisOut" }
+  $setup = Join-Path $dist "QsCrypt-$ver-setup.exe"
+  Copy-Item $made[0].FullName $setup -Force
+  $setupHash = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
+  Set-Content -Path "$setup.sha256" -Encoding ascii -Value "$setupHash  QsCrypt-$ver-setup.exe"
+}
+
 Write-Host "`nDONE." -ForegroundColor Cyan
+if ($setup) {
+  Write-Host "Setup   : $setup" -ForegroundColor Cyan
+  Write-Host "          (one file for your friends; it asks for the activation code on first start)"
+}
 Write-Host "Program : $final"
 Write-Host "Zip     : $zip"
 Write-Host "SHA-256 : $hash"
