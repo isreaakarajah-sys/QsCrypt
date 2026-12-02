@@ -34,16 +34,23 @@ export const Camera = {
     onBeforeUnmount(stop);
 
     const canvas = document.createElement('canvas');
+    let pass = 0;
     function scanLoop() {
       raf = requestAnimationFrame(scanLoop);
       const now = performance.now();
-      if (now - last < 180 || !video.value || video.value.readyState < 2) return;
+      if (now - last < 160 || !video.value || video.value.readyState < 2) return;
       last = now;
       const v = video.value;
-      const scale = Math.min(1, 960 / v.videoWidth);
-      canvas.width = Math.round(v.videoWidth * scale); canvas.height = Math.round(v.videoHeight * scale);
+      const vw = v.videoWidth, vh = v.videoHeight;
+      if (!vw || !vh) return;
+      // Every other look: the middle of the picture at full resolution. A
+      // dense code (a linking code from the phone) held up to the camera
+      // needs every pixel; the whole picture, made smaller, finds the rest.
+      let sx = 0, sy = 0, sw = vw, sh = vh, scale = Math.min(1, 1280 / vw);
+      if (pass++ % 2) { sw = Math.round(vw * 0.62); sh = Math.round(vh * 0.62); sx = (vw - sw) >> 1; sy = (vh - sh) >> 1; scale = 1; }
+      canvas.width = Math.round(sw * scale); canvas.height = Math.round(sh * scale);
       const g = canvas.getContext('2d', { willReadFrequently: true });
-      g.drawImage(v, 0, 0, canvas.width, canvas.height);
+      g.drawImage(v, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
       const d = g.getImageData(0, 0, canvas.width, canvas.height);
       const r = window.jsQR(d.data, d.width, d.height, { inversionAttempts: 'dontInvert' });
       if (r && r.data) { stop(); if (props.onCode) props.onCode(r.data); }

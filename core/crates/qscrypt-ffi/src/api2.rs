@@ -18,7 +18,7 @@ use qscrypt_core::part::{self, DiskView, SharedDisk};
 use qscrypt_core::qsc::{self, Meta, Params};
 use qscrypt_core::qsc2::{self, Action, Context, Header, Policy, Unlock, Verdict};
 use qscrypt_core::qvol;
-use qscrypt_core::usb::{DriveInfo, UsbDisk};
+use qscrypt_core::usb::DriveInfo;
 use qscrypt_core::util::{now_unix, wipe, Secret};
 use qscrypt_core::vc::{self, keyfile, CipherChain, CreateOptions, Ea, EncVolume, Format, HiddenOptions, OpenOptions};
 use qscrypt_core::vhd;
@@ -717,7 +717,7 @@ fn usb_open(c: &Call) -> Result<String> {
         let a = &c.args;
         let fd = c.fd("fd").ok_or_else(|| Error::invalid("missing USB descriptor"))?;
         let t = crate::usbfs::Usbfs::new(fd, a.get("epIn").u64_or(0) as u8, a.get("epOut").u64_or(0) as u8, a.get("iface").u64_or(0) as u16)?;
-        let d = UsbDisk::open(t, a.get("lun").u64_or(0) as u8, a.get("readOnly").bool_or(false))?;
+        let d = qscrypt_core::usb::UsbDisk::open(t, a.get("lun").u64_or(0) as u8, a.get("readOnly").bool_or(false))?;
         let info = d.info().clone();
         let shared: SharedDisk = Arc::new(Mutex::new(Box::new(d)));
         let handle = NEXT_USB.fetch_add(1, Ordering::Relaxed);

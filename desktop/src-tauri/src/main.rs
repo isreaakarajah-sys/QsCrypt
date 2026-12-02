@@ -70,6 +70,8 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewWindow, WindowEvent};
 
 const ELEVATED_FLAG: &str = "--elevated-restart";
+/// tauri.conf.json's identifier: the data folder is %LOCALAPPDATA%\<identifier>.
+const IDENTIFIER: &str = "com.sajedapps.qscrypt";
 const CALC_ICON: &[u8] = include_bytes!("../icons/calc.png");
 
 /// The UI showed itself.
@@ -94,7 +96,38 @@ fn main() {
         std::process::exit(if ok { 0 } else { 1 });
     }
     if let Some(code_file) = args.iter().find_map(|a| a.strip_prefix("--verify-activation=")) {
-        let ok = std::fs::read_to_string(code_file).map(|c| fonts::verify(c.trim())).unwrap_or(false);
+        // "env": the code is in QS_ACTIVATION_CODE (typed at the build, never written to disk).
+        let code = if code_file == "env" { std::env::var("QS_ACTIVATION_CODE").ok() } else { std::fs::read_to_string(code_file).ok() };
+        let ok = code.is_some_and(|c| fonts::verify(c.trim()));
+        std::process::exit(if ok { 0 } else { 2 });
+    }
+    // Changing the activation code at the build: the fonts opened with the
+    // earlier code (QS_OLD_CODE) and sealed again for the new one
+    // (QS_ACTIVATION_CODE) into <file>, which replaces fonts.qsa.
+    if let Some(out) = args.iter().find_map(|a| a.strip_prefix("--reseal-fonts=")) {
+        let old = std::env::var("QS_OLD_CODE").unwrap_or_default();
+        let new = std::env::var("QS_ACTIVATION_CODE").unwrap_or_default();
+        std::env::remove_var("QS_OLD_CODE");
+        std::env::remove_var("QS_ACTIVATION_CODE");
+        let rc = match fonts::reseal(&old, &new) {
+            Some(sealed) if std::fs::write(out.trim_matches('"'), &sealed).is_ok() => 0,
+            Some(_) => 3,
+            None => 2,
+        };
+        std::process::exit(rc);
+    }
+    // The installer activates the program for this Windows account right
+    // after copying it, so the activation code is entered once, in the
+    // installer. The code comes in the environment, never on the command line.
+    if args.iter().any(|a| a == "--activate") {
+        let code = std::env::var("QS_ACTIVATION_CODE").unwrap_or_default();
+        std::env::remove_var("QS_ACTIVATION_CODE");
+        let ok = match std::env::var_os("LOCALAPPDATA") {
+            Some(base) if !code.trim().is_empty() => {
+                app::init(std::path::PathBuf::from(base).join(IDENTIFIER)).is_ok() && fonts::activate_now(&code).unwrap_or(false)
+            }
+            _ => false,
+        };
         std::process::exit(if ok { 0 } else { 2 });
     }
     run(args.iter().any(|a| a == ELEVATED_FLAG));

@@ -25,10 +25,18 @@ pub fn get() -> [u8; 32] {
     out
 }
 
+/// Whether the release step wrote a pepper into this build. (Checking this
+/// way keeps a second copy of the marker out of the program: the release
+/// step wants exactly one.)
+pub fn written() -> bool {
+    get() != MASK
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
     fn unpatched_build_has_the_mask_as_pepper() {
         assert_eq!(super::get(), super::MASK);
+        assert!(!super::written());
     }
 }

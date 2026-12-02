@@ -3,12 +3,21 @@
 // group card lists both, signed by both. Contacts move between the two as a
 // QsCrypt file only the linked devices open.
 
-import { ref, computed, onMounted } from '../vendor/vue.esm-browser.prod.js';
+import { reactive, computed, onMounted, onBeforeUnmount } from '../vendor/vue.esm-browser.prod.js';
 import * as C from '../core.js';
 import { S, invoke } from '../core.js';
 import { myPublic } from './protect.js';
 
 const CONTACTS_FILE = 'qscrypt-contacts.json';
+
+// The linking in progress lives here, not in the screen: reading the phone's
+// code with the camera opens another screen, and this one comes back new.
+const L = reactive({ step: 'start', offer: '', offerQr: null, answer: '', code: '', other: null, finalQr: null, err: '', busy: false, at: 0, big: null });
+function resetLink() {
+  Object.assign(L, { step: 'start', offer: '', offerQr: null, answer: '', code: '', other: null, finalQr: null, err: '', busy: false, at: 0, big: null });
+}
+// A code is shown as large as the space allows: the phone photographs it off the screen.
+const QR_CARD = 340;
 
 async function ensureIdentity() {
   if (await C.secretRead('identity')) return true;
@@ -23,70 +32,76 @@ async function ensureIdentity() {
 
 export const Link = {
   setup() {
-    const step = ref('start'); // start | offer | code | final
-    const offer = ref('');
-    const offerQr = ref('');
-    const answer = ref('');
-    const code = ref('');
-    const other = ref(null);
-    const finalQr = ref('');
-    const err = ref('');
-    const busy = ref(false);
+    // A linking left half-way long ago starts over (its code is stale).
+    if (L.at && Date.now() - L.at > 20 * 60 * 1000) resetLink();
     const linked = computed(() => S.prefs.linked || null);
 
     const start = async () => {
-      err.value = '';
+      L.err = '';
       if (!(await ensureIdentity())) return;
       const r = await new C.Call('link.offer').blob('identity', await C.secretRead('identity')).run();
-      if (!r.ok) { err.value = r.error; return; }
-      offer.value = r.json.qr;
-      offerQr.value = C.qrDataUrl(r.json.qr, 3, 3);
-      step.value = 'offer';
+      if (!r.ok) { L.err = r.error; return; }
+      L.offer = r.json.qr;
+      L.offerQr = C.qrFit(r.json.qr, QR_CARD);
+      L.step = 'offer';
+      L.at = Date.now();
     };
 
     const gotAnswer = async (text) => {
-      err.value = '';
+      L.err = '';
       const t = String(text || '').trim();
-      if (!t.startsWith('QSLB1:')) { err.value = 'هذا ليس رمز الربط من الهاتف. على الهاتف: جهات الاتصال ← ربط الحاسوب، ثم صوّر رمز الحاسوب.'; return; }
-      busy.value = true;
-      const r = await new C.Call('link.accept').put('offer', offer.value).put('answer', t).blob('identity', await C.secretRead('identity')).run();
-      busy.value = false;
-      if (!r.ok) { err.value = r.error; return; }
-      answer.value = t;
-      code.value = r.json.code;
-      other.value = r.json.device;
-      step.value = 'code';
+      if (!t.startsWith('QSLB1:')) { L.err = 'هذا ليس رمز الربط من الهاتف. على الهاتف: جهات الاتصال ← ربط الحاسوب، ثم صوّر رمز الحاسوب.'; return; }
+      if (!L.offer) { resetLink(); L.err = 'انتهت محاولة الربط هذه. اضغط «اعرض رمز الربط» وابدأ من جديد.'; return; }
+      L.busy = true;
+      const r = await new C.Call('link.accept').put('offer', L.offer).put('answer', t).blob('identity', await C.secretRead('identity')).run();
+      L.busy = false;
+      if (!r.ok) { L.err = r.error; return; }
+      L.answer = t;
+      L.code = r.json.code;
+      L.other = r.json.device;
+      L.step = 'code';
+      L.at = Date.now();
     };
     const fromCamera = () => C.go('Camera', { scan: true, title: 'تصوير رمز الهاتف', onCode: (t) => { C.back(); gotAnswer(t); } });
     const fromImage = async () => {
       const g = await C.pickFiles({ multiple: false, title: 'صورة رمز الهاتف', filters: [{ name: 'صور', extensions: ['png', 'jpg', 'jpeg', 'bmp', 'webp'] }] });
       if (!g.length) return;
       const t = await C.readQrFromFile(g[0]);
-      if (!t) { err.value = 'لم يُعثر على رمز QR في الصورة.'; return; }
+      if (!t) { L.err = 'لم يُعثر على رمز QR في الصورة. صوّر شاشة الهاتف كاملة وقريبة، أو خذ لقطة شاشة على الهاتف وانقلها.'; return; }
       gotAnswer(t);
     };
     const fromText = async () => { const t = await C.promptText('لصق رمز الهاتف', { label: 'النص (يبدأ بـ QSLB1)', ok: 'متابعة' }); if (t) gotAnswer(t); };
 
     const confirm = async () => {
-      busy.value = true;
-      const r = await new C.Call('link.confirm').put('offer', offer.value).put('answer', answer.value).blob('identity', await C.secretRead('identity')).run();
-      busy.value = false;
-      if (!r.ok) { err.value = r.error; return; }
-      S.prefs.linked = { group: r.json.group, name: r.json.name, safety: r.json.safety, fingerprint: r.json.fingerprint, devices: r.json.devices, signKeys: (r.json.signKeys || []).map((k) => k.toLowerCase()), other: other.value, at: Date.now() };
+      L.busy = true;
+      const r = await new C.Call('link.confirm').put('offer', L.offer).put('answer', L.answer).blob('identity', await C.secretRead('identity')).run();
+      L.busy = false;
+      if (!r.ok) { L.err = r.error; return; }
+      S.prefs.linked = { group: r.json.group, name: r.json.name, safety: r.json.safety, fingerprint: r.json.fingerprint, devices: r.json.devices, signKeys: (r.json.signKeys || []).map((k) => k.toLowerCase()), other: L.other, at: Date.now() };
       C.saveProfile();
-      finalQr.value = C.qrDataUrl(r.json.qr, 5, 3);
-      step.value = 'final';
+      L.finalQr = C.qrFit(r.json.qr, 220);
+      L.step = 'final';
+      L.at = Date.now();
     };
     const mismatch = () => {
-      step.value = 'start'; offer.value = ''; answer.value = '';
+      resetLink();
       C.inform('ألغي الربط', 'الرقمان مختلفان: قد يكون أحد الرمزين استُبدل. أعد المحاولة وجهاً لوجه، ولا تستخدم صوراً وصلتك من غيرك.');
     };
+    // The code over the whole window, on white: the easiest for a phone to photograph.
+    const enlarge = () => {
+      const text = L.step === 'final' ? null : L.offer;
+      if (!text) return;
+      L.big = C.qrFit(text, Math.min(window.innerWidth, window.innerHeight) - 64, 3);
+    };
+    const onKey = (e) => { if (e.key === 'Escape' && L.big) { e.stopPropagation(); L.big = null; } };
+    onMounted(() => window.addEventListener('keydown', onKey, true));
+    onBeforeUnmount(() => { window.removeEventListener('keydown', onKey, true); L.big = null; });
 
     async function unlink() {
       if (!(await C.ask('فك الربط؟', 'يعود هذا الحاسوب إلى بطاقته الخاصة. فُكّ الربط على الهاتف أيضاً، وأرسل بطاقتك الجديدة لجهات اتصالك: من يملك البطاقة المشتركة القديمة ما زال يشفّر للجهازين. إن سُرق الهاتف فهذا ما يحميك.', 'فك الربط', { danger: true, icon: 'unlink' }))) return;
       delete S.prefs.linked;
       C.saveProfile();
-      step.value = 'start';
+      resetLink();
       C.toast('فُك الربط');
     }
 
@@ -135,13 +150,13 @@ export const Link = {
       finally { invoke('fs_remove', { path: tmp }).catch(() => {}); }
     }
 
-    return { step, offer, offerQr, code, other, finalQr, err, busy, linked, start, fromCamera, fromImage, fromText, confirm, mismatch, unlink, sendContacts, importContacts, C,
-      digits: computed(() => code.value.slice(0, 3) + ' ' + code.value.slice(3)) };
+    return { L, linked, start, fromCamera, fromImage, fromText, confirm, mismatch, enlarge, resetLink, unlink, sendContacts, importContacts, C,
+      digits: computed(() => L.code.slice(0, 3) + ' ' + L.code.slice(3)) };
   },
   template: `<div class="scroll">
     <div class="head"><button class="back" @click="C.back()"><i class="ic i-back"></i></button><div class="grow"><h1 style="font-size:19px">ربط الهاتف</h1><div class="sub">هوية واحدة على الهاتف والحاسوب</div></div></div>
 
-    <template v-if="linked && step !== 'final'">
+    <template v-if="linked && L.step !== 'final'">
       <div class="card glow" style="display:flex;gap:14px;align-items:center;margin-top:12px">
         <div class="tile mint"><i class="ic i-link"></i></div>
         <div style="flex:1"><div class="t-item-l">مربوط مع «{{ linked.other ? linked.other.name : 'الهاتف' }}»</div><div class="t-small">{{ linked.devices }} أجهزة · رقم أمان البطاقة المشتركة {{ linked.safety.slice(0, 17) }}…</div></div>
@@ -157,48 +172,56 @@ export const Link = {
     <div v-else class="grid2" style="gap:18px;align-items:start;margin-top:14px">
       <div>
         <div class="rows">
-          <div class="row" :class="{dim: step !== 'start' && step !== 'offer'}"><span class="step-n">1</span><div class="tx"><div class="a">يعرض الحاسوب رمز QR</div><div class="b">فيه مفاتيح الحاسوب العامة ورقم عشوائي لهذه المرة</div></div></div>
-          <div class="row" :class="{dim: step !== 'offer'}"><span class="step-n">2</span><div class="tx"><div class="a">يصوّره الهاتف ويعرض رمزه</div><div class="b">على الهاتف: جهات الاتصال ← ربط الحاسوب</div></div></div>
-          <div class="row" :class="{dim: step !== 'offer'}"><span class="step-n">3</span><div class="tx"><div class="a">يقرأ الحاسوب رمز الهاتف</div><div class="b">بكاميرا الحاسوب، أو من صورة، أو لصقاً</div></div></div>
-          <div class="row" :class="{dim: step !== 'code'}"><span class="step-n">4</span><div class="tx"><div class="a">طابق الرقم المكوّن من 6 أرقام</div><div class="b">إن اختلف فهناك من يتدخل: ألغِ</div></div></div>
-          <div class="row" :class="{dim: step !== 'final'}"><span class="step-n">5</span><div class="tx"><div class="a">يصوّر الهاتف الرمز الأخير</div><div class="b">فيصبح للجهازين البطاقة المشتركة نفسها</div></div></div>
+          <div class="row" :class="{dim: L.step !== 'start' && L.step !== 'offer'}"><span class="step-n">1</span><div class="tx"><div class="a">يعرض الحاسوب رمز QR</div><div class="b">فيه مفاتيح الحاسوب العامة ورقم عشوائي لهذه المرة</div></div></div>
+          <div class="row" :class="{dim: L.step !== 'offer'}"><span class="step-n">2</span><div class="tx"><div class="a">يصوّره الهاتف ويعرض رمزه</div><div class="b">على الهاتف: جهات الاتصال ← ربط الحاسوب</div></div></div>
+          <div class="row" :class="{dim: L.step !== 'offer'}"><span class="step-n">3</span><div class="tx"><div class="a">يقرأ الحاسوب رمز الهاتف</div><div class="b">بكاميرا الحاسوب، أو من صورة، أو لصقاً</div></div></div>
+          <div class="row" :class="{dim: L.step !== 'code'}"><span class="step-n">4</span><div class="tx"><div class="a">طابق الرقم المكوّن من 6 أرقام</div><div class="b">إن اختلف فهناك من يتدخل: ألغِ</div></div></div>
+          <div class="row" :class="{dim: L.step !== 'final'}"><span class="step-n">5</span><div class="tx"><div class="a">يصوّر الهاتف الرمز الأخير</div><div class="b">فيصبح للجهازين البطاقة المشتركة نفسها</div></div></div>
         </div>
         <div class="note" style="margin-top:10px"><i class="ic i-shield"></i><span>لكل جهاز مفاتيحه ولا يغادر مفتاح سري جهازه. لا شبكة: كل شيء بالتصوير وجهاً لوجه.</span></div>
       </div>
       <div>
-        <div v-if="err" class="note coral" style="margin-bottom:10px"><i class="ic i-alert"></i><span>{{ err }}</span></div>
-        <template v-if="step === 'start'">
+        <div v-if="L.err" class="note coral" style="margin-bottom:10px"><i class="ic i-alert"></i><span>{{ L.err }}</span></div>
+        <template v-if="L.step === 'start'">
           <div class="empty" style="padding-top:20px"><div class="tile mint"><i class="ic i-phone" style="width:26px;height:26px"></i></div>
             <div class="t-title">جاهز للربط؟</div><div class="t-body muted">افتح QsCrypt على الهاتف بجانبك.</div>
             <button class="btn primary" style="margin-top:14px" @click="start"><i class="ic i-qr"></i>اعرض رمز الربط</button></div>
         </template>
-        <template v-else-if="step === 'offer'">
-          <div class="card" style="text-align:center"><div class="qr"><img :src="offerQr" style="width:250px;height:250px;image-rendering:pixelated;display:block"></div>
-            <div class="t-small" style="margin-top:8px">صوّره بالهاتف، ثم اعرض رمز الهاتف للحاسوب</div></div>
+        <template v-else-if="L.step === 'offer'">
+          <div class="card" style="text-align:center;padding:14px">
+            <div class="qr" style="display:inline-block;cursor:zoom-in" title="ملء الشاشة" @click="enlarge"><img v-if="L.offerQr" :src="L.offerQr.url" alt="رمز الربط" :style="{width: L.offerQr.css + 'px', height: L.offerQr.css + 'px', display: 'block'}"></div>
+            <div class="t-small" style="margin-top:8px">صوّره بالهاتف، ثم اعرض رمز الهاتف للحاسوب</div>
+            <button class="btn secondary sm" style="margin-top:8px" @click="enlarge"><i class="ic i-qr"></i>ملء الشاشة (أسهل للتصوير)</button></div>
           <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
-            <button class="btn primary sm" :disabled="busy" @click="fromCamera"><i class="ic i-camera"></i>بكاميرا الحاسوب</button>
-            <button class="btn secondary sm" :disabled="busy" @click="fromImage"><i class="ic i-image"></i>من صورة…</button>
-            <button class="btn secondary sm" :disabled="busy" @click="fromText"><i class="ic i-paste"></i>لصق…</button>
+            <button class="btn primary sm" :disabled="L.busy" @click="fromCamera"><i class="ic i-camera"></i>بكاميرا الحاسوب</button>
+            <button class="btn secondary sm" :disabled="L.busy" @click="fromImage"><i class="ic i-image"></i>من صورة…</button>
+            <button class="btn secondary sm" :disabled="L.busy" @click="fromText"><i class="ic i-paste"></i>لصق…</button>
+            <button class="btn text sm" :disabled="L.busy" @click="resetLink">إلغاء</button>
           </div>
         </template>
-        <template v-else-if="step === 'code'">
+        <template v-else-if="L.step === 'code'">
           <div class="card" style="text-align:center;padding:22px">
             <div class="t-label">هل يظهر الرقم نفسه على الهاتف؟</div>
             <div class="link-code ltr">{{ digits }}</div>
-            <div class="t-small">الهاتف: {{ other ? other.name : '' }}</div>
+            <div class="t-small">الهاتف: {{ L.other ? L.other.name : '' }}</div>
             <div style="display:flex;gap:8px;justify-content:center;margin-top:16px">
               <button class="btn secondary" @click="mismatch">مختلف: ألغِ</button>
-              <button class="btn primary" :disabled="busy" @click="confirm"><i class="ic i-check"></i>متطابق: اربط</button>
+              <button class="btn primary" :disabled="L.busy" @click="confirm"><i class="ic i-check"></i>متطابق: اربط</button>
             </div>
           </div>
         </template>
-        <template v-else-if="step === 'final'">
-          <div class="card" style="text-align:center"><div class="qr"><img :src="finalQr" style="width:200px;height:200px;image-rendering:pixelated;display:block"></div>
+        <template v-else-if="L.step === 'final'">
+          <div class="card" style="text-align:center"><div class="qr" style="display:inline-block"><img v-if="L.finalQr" :src="L.finalQr.url" alt="الرمز الأخير" :style="{width: L.finalQr.css + 'px', height: L.finalQr.css + 'px', display: 'block'}"></div>
             <div class="t-item" style="margin-top:8px">صوّر هذا الرمز بالهاتف لإكمال الربط</div>
             <div class="t-small">بعدها أرسل البطاقة المشتركة لجهات اتصالك</div>
-            <button class="btn secondary sm" style="margin-top:10px" @click="step = 'start'">تم</button></div>
+            <button class="btn secondary sm" style="margin-top:10px" @click="resetLink">تم</button></div>
         </template>
       </div>
     </div>
+
+    <teleport to="body"><div v-if="L.big" @click="L.big = null" style="position:fixed;inset:0;z-index:9999;background:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;cursor:zoom-out">
+      <img :src="L.big.url" alt="رمز الربط" :style="{width: L.big.css + 'px', height: L.big.css + 'px', display: 'block'}">
+      <div style="color:#0a2a20;font-size:13px">صوّره بكاميرا الهاتف · اضغط في أي مكان أو Esc للرجوع</div>
+    </div></teleport>
   </div>`,
 };

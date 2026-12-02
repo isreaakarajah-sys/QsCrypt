@@ -12,14 +12,13 @@
       {
         "label": "main",
         "title": "QsCrypt",
-        "width": 800,
-        "height": 580,
-        "minWidth": 700,
-        "minHeight": 520,
+        "width": 960,
+        "height": 600,
         "center": true,
         "decorations": false,
         "shadow": true,
-        "resizable": true,
+        "resizable": false,
+        "maximizable": false,
         "visible": false,
         "dragDropEnabled": true,
         "incognito": true,
@@ -34,6 +33,9 @@
   },
   "bundle": {
     "active": false,
-    "icon": ["icons/icon.ico", "icons/icon.png"]
+    "icon": [
+      "icons/icon.ico",
+      "icons/icon.png"
+    ]
   }
 }

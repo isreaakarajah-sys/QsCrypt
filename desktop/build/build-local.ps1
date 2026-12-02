@@ -7,21 +7,19 @@
 #
 # Options (all optional):
 #   -PepperFile <path>   QS_ACTIVATION_PEPPER.txt (asked for if not found)
-#   -CodeFile <path>     a file with the activation code: checks the finished exe
+#   -CodeFile <path>     a file with the activation code (else it is typed):
+#                        checks the finished exe and locks the installer
+#   -NoSetup             no installer, only the portable program
 #   -NoDrives            build without whole-USB-drive access
 #   -NoMount             build without drive letters (Dokany)
 #   -NoDokany            do not download the Dokany installer
-#   -NoInstaller         only the portable zip, no Setup file
-#
-# Results in desktop\dist: QsCrypt-<version>-setup.exe (one file to install
-# QsCrypt, with the Dokany installer inside) and the portable zip.
 param(
   [string]$PepperFile = '',
   [string]$CodeFile = '',
   [switch]$NoDrives,
   [switch]$NoMount,
   [switch]$NoDokany,
-  [switch]$NoInstaller
+  [switch]$NoSetup
 )
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
@@ -29,6 +27,12 @@ $Desktop = (Get-Location).Path
 $Repo = Split-Path $Desktop -Parent
 function Step($t) { Write-Host "`n==> $t" -ForegroundColor Green }
 function Warn($t) { Write-Host "!!  $t" -ForegroundColor Yellow }
+# Typed with stars, kept only in memory.
+function Read-Secret([string]$prompt) {
+  $s = Read-Host $prompt -AsSecureString
+  $b = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($s)
+  try { return ([Runtime.InteropServices.Marshal]::PtrToStringBSTR($b)).Trim() } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($b) }
+}
 
 Step 'Checking Rust'
 $rustc = (Get-Command rustc -ErrorAction SilentlyContinue)
@@ -197,15 +201,47 @@ if ($PepperFile -and -not [IO.File]::Exists($PepperFile)) { throw "Pepper file n
 if ($PepperFile -and -not (Read-PepperText $PepperFile)) { throw "This is not a pepper file (it must hold 64 hex digits): $PepperFile" }
 if ($PepperFile) { Write-Host "Pepper: $PepperFile" } else { Warn 'No pepper: this build will stop at the activation screen.' }
 
-Step 'Building QsCrypt.exe (the first build takes several minutes)'
+# The activation code: checks the finished program, and is the installer's
+# password (the program inside the installer is sealed with it).
+$ActCode = ''
+if ($PepperFile) {
+  Step 'The activation code (the installer password)'
+  if (-not $CodeFile) {
+    $c = @((J (Split-Path $PepperFile -Parent) 'QS_ACTIVATION_CODE.txt'), (J $Desktop 'QS_ACTIVATION_CODE.txt'), (J $Repo 'QS_ACTIVATION_CODE.txt')) | Where-Object { $_ -and [IO.File]::Exists($_) }
+    if ($c) { $CodeFile = @($c)[0] }
+  }
+  if ($CodeFile) {
+    $ActCode = ([IO.File]::ReadAllText($CodeFile)).Trim()
+    Write-Host "Code file: $CodeFile"
+  } elseif (-not $NoSetup) {
+    Write-Host 'The installer is locked with the activation code (the same code the app asks for).'
+    $ActCode = Read-Secret 'Type the activation code and press Enter (just Enter = no installer)'
+  }
+  if (-not $ActCode) { Warn 'No activation code: only the portable program is made, no installer.' }
+}
+
 $features = @('custom-protocol')
 if (-not $NoDrives) { $features += 'drives' }
 if (-not $NoMount) { $features += 'mount' }
-$env:CARGO_TERM_COLOR = 'always'
-cargo build --release --manifest-path src-tauri\Cargo.toml --no-default-features --features ($features -join ',')
-if ($LASTEXITCODE -ne 0) { throw 'The build failed (see the errors above).' }
+# Everything cargo prints also goes to build-log.txt: on an error, that file is all that is needed.
+$Log = Join-Path $Desktop 'build-log.txt'
+$env:CARGO_TERM_COLOR = 'never'
 $exe = Join-Path $Desktop 'target\release\QsCrypt.exe'
-if (-not (Test-Path $exe)) { throw "Built exe not found: $exe" }
+function Build-App([switch]$Again) {
+  $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+  cmd /c "cargo build --release --manifest-path src-tauri\Cargo.toml --no-default-features --features $($features -join ',') 2>&1" | Tee-Object -FilePath $Log -Append:$Again
+  $rc = $LASTEXITCODE
+  $ErrorActionPreference = $old
+  if ($rc -ne 0) {
+    Warn "The whole log is in: $Log"
+    Warn 'Send that file and it gets fixed.'
+    Start-Process explorer.exe "/select,`"$Log`""
+    throw 'The build failed (see the errors above).'
+  }
+  if (-not (Test-Path $exe)) { throw "Built exe not found: $exe" }
+}
+Step 'Building QsCrypt.exe (the first build takes several minutes)'
+Build-App
 
 Step 'Self-test of the engine (known-answer tests)'
 $out = Join-Path $Desktop 'target\selftest.json'
@@ -217,25 +253,78 @@ Write-Host 'Self-test passed.'
 $dist = Join-Path $Desktop 'dist'
 $ver = (Get-Content src-tauri\tauri.conf.json -Raw | ConvertFrom-Json).version
 $name = "QsCrypt-$ver-windows-x64"
-$pack = Join-Path $dist $name
+# Older builds put the portable program at the top of dist.
+Remove-Item -Recurse -Force (Join-Path $dist $name), (Join-Path $dist "$name.zip") -ErrorAction SilentlyContinue
+$pack = Join-Path $dist "portable\$name"
 if (Test-Path $pack) { Remove-Item -Recurse -Force $pack }
 New-Item -ItemType Directory -Force $pack | Out-Null
 $final = Join-Path $pack 'QsCrypt.exe'
 Copy-Item $exe $final -Force
 
-if ($PepperFile) {
-  Step 'Writing the activation pepper into QsCrypt.exe'
+function Write-Pepper {
   cargo run --quiet --release --manifest-path tools\pepper\Cargo.toml -- $final --pepper-file $PepperFile
   if ($LASTEXITCODE -ne 0) { throw 'Writing the pepper failed.' }
-  if (-not $CodeFile) {
-    $c = @((Join-Path (Split-Path $PepperFile -Parent) 'QS_ACTIVATION_CODE.txt')) | Where-Object { Test-Path $_ }
-    if ($c) { $CodeFile = @($c)[0] }
-  }
-  if ($CodeFile) {
+}
+function Test-ActCode([string]$c) {
+  $env:QS_ACTIVATION_CODE = $c
+  $p = Start-Process -FilePath $final -ArgumentList '--verify-activation=env' -Wait -PassThru
+  Remove-Item Env:QS_ACTIVATION_CODE -ErrorAction SilentlyContinue
+  return ($p.ExitCode -eq 0)
+}
+
+if ($PepperFile) {
+  Step 'Writing the activation pepper into QsCrypt.exe'
+  Write-Pepper
+  if ($ActCode) {
     Step 'Checking the activation code against the finished exe'
-    $p = Start-Process -FilePath $final -ArgumentList "--verify-activation=`"$CodeFile`"" -Wait -PassThru
-    if ($p.ExitCode -ne 0) { throw 'The activation code does NOT open the fonts with this pepper. Check QS_ACTIVATION_PEPPER.txt.' }
-    Write-Host 'Activation code works with this build.'
+    if (Test-ActCode $ActCode) {
+      Write-Host 'The activation code works with this build.'
+    } elseif ($CodeFile) {
+      # The code chosen in QS_ACTIVATION_CODE.txt is not the one the fonts were
+      # sealed with: seal them again for it, opened with the earlier code
+      # (no plain copy of the fonts is written anywhere).
+      Warn "The code in $CodeFile does not open the fonts sealed in this project."
+      Write-Host 'To make it the activation code, type the EARLIER activation code once:'
+      Write-Host 'the fonts are sealed again for the new code, and the new code is the one asked from then on.'
+      $newQsa = Join-Path $Desktop 'target\fonts-new.qsa'
+      $resealed = $false
+      for ($try = 1; $try -le 3 -and -not $resealed; $try++) {
+        $earlier = Read-Secret 'The earlier activation code (just Enter = no installer)'
+        if (-not $earlier) { break }
+        Remove-Item $newQsa -Force -ErrorAction SilentlyContinue
+        $env:QS_OLD_CODE = $earlier
+        $env:QS_ACTIVATION_CODE = $ActCode
+        $p = Start-Process -FilePath $final -ArgumentList "--reseal-fonts=`"$newQsa`"" -Wait -PassThru
+        Remove-Item Env:QS_OLD_CODE, Env:QS_ACTIVATION_CODE -ErrorAction SilentlyContinue
+        $earlier = ''
+        if ($p.ExitCode -eq 0 -and (Test-Path $newQsa)) { $resealed = $true } else { Warn 'That code does not open the fonts either.' }
+      }
+      if ($resealed) {
+        $qsa = Join-Path $Repo 'android\app\src\main\assets\fonts.qsa'
+        Copy-Item $qsa (Join-Path $Desktop 'target\fonts-earlier-code.qsa') -Force
+        Copy-Item $newQsa $qsa -Force
+        Remove-Item $newQsa -Force -ErrorAction SilentlyContinue
+        Step 'Building QsCrypt.exe again with the fonts sealed for the new code'
+        Build-App -Again
+        Copy-Item $exe $final -Force
+        Write-Pepper
+        if (-not (Test-ActCode $ActCode)) { throw 'The fonts were sealed again, but the new code still does not open them.' }
+        Write-Host 'The new activation code works with this build.'
+        Warn 'android\app\src\main\assets\fonts.qsa changed: the Android app asks for the new code after its next build.'
+      } else {
+        $ActCode = ''
+        Warn 'No installer is made (check the code and QS_ACTIVATION_PEPPER.txt).'
+      }
+    } else {
+      $ok = $false
+      for ($try = 2; $try -le 3 -and -not $ok; $try++) {
+        Warn 'This activation code does NOT open the fonts with this pepper.'
+        $ActCode = Read-Secret 'Type the activation code again (just Enter = no installer)'
+        if (-not $ActCode) { break }
+        $ok = Test-ActCode $ActCode
+      }
+      if ($ok) { Write-Host 'The activation code works with this build.' } else { $ActCode = ''; Warn 'No installer is made (check the code and QS_ACTIVATION_PEPPER.txt).' }
+    }
   }
 }
 
@@ -275,66 +364,57 @@ $zip = Join-Path $dist "$name.zip"
 if (Test-Path $zip) { Remove-Item -Force $zip }
 Compress-Archive -Path (Join-Path $pack '*') -DestinationPath $zip
 
-# Whether the Tauri 2 command line tool (cargo tauri) is installed.
-function Test-TauriCli {
-  $old = $ErrorActionPreference
-  $ErrorActionPreference = 'Continue'
-  try { $v = (& cargo tauri --version 2>$null) -join ' '; return ($LASTEXITCODE -eq 0 -and $v -match 'tauri-cli 2\.') } catch { return $false } finally { $ErrorActionPreference = $old }
-}
-
-$setup = $null
-if (-not $NoInstaller -and -not $PepperFile) {
-  Warn 'No Setup file without the pepper (it would stop at the activation screen).'
-} elseif (-not $NoInstaller) {
-  Step 'Building the Setup file (one file to install QsCrypt)'
-  if (-not (Test-TauriCli)) {
-    Write-Host 'Installing the Tauri command line tool, once (several minutes)...'
-    cargo install tauri-cli --version '^2.0.0' --locked
-    if ($LASTEXITCODE -ne 0 -or -not (Test-TauriCli)) { throw 'Installing tauri-cli failed (see the errors above).' }
-  }
-  $built = Join-Path $Desktop 'target\release\QsCrypt.exe'
-  $nsisOut = Join-Path $Desktop 'target\release\bundle\nsis'
-  if (Test-Path $nsisOut) { Remove-Item -Recurse -Force $nsisOut }
-  # Installed for the current user (no administrator rights), with Dokany's
-  # installer next to QsCrypt.exe, where Settings looks for it.
-  $res = ''
-  if (Test-Path (Join-Path $Desktop 'build\DokanSetup.exe')) { $res = ',"resources":{"../build/DokanSetup.exe":"DokanSetup.exe"}' }
-  $conf = Join-Path $Desktop 'target\installer.conf.json'
-  [IO.File]::WriteAllText($conf, '{"bundle":{"active":true,"targets":["nsis"],"publisher":"SaJedApps"' + $res + ',"windows":{"nsis":{"installMode":"currentUser"}}}}')
-  # Same exe as in the zip (no bundle-type patch), when this tauri-cli can skip it.
-  $extra = @()
+$SetupOut = ''
+if ($PepperFile -and $ActCode -and -not $NoSetup) {
+  Step 'Building the installer (QsCrypt Setup)'
   $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-  try { if (((& cargo tauri bundle --help 2>$null) -join "`n") -match 'no-binary-patching') { $extra += '--no-binary-patching' } } catch {} finally { $ErrorActionPreference = $old }
-  # The tool may rewrite Cargo.toml's tauri features from tauri.conf.json (it
-  # would drop tray-icon): the file is put back as it was afterwards.
-  $manifest = Join-Path $Desktop 'src-tauri\Cargo.toml'
-  $manifestText = [IO.File]::ReadAllText($manifest)
-  # The bundler packs target\release\QsCrypt.exe: the finished copy (with the
-  # pepper) goes there for this step only, so the next build links a clean one.
-  Copy-Item $final $built -Force
-  try {
-    cargo tauri bundle --bundles nsis --config $conf @extra
-    if ($LASTEXITCODE -ne 0) { throw 'Building the Setup file failed (see the errors above).' }
-  } finally {
-    Remove-Item -Force $built -ErrorAction SilentlyContinue
-    if ([IO.File]::ReadAllText($manifest) -ne $manifestText) { [IO.File]::WriteAllText($manifest, $manifestText) }
+  cmd /c "cargo build --release --manifest-path setup\src-tauri\Cargo.toml 2>&1" | Tee-Object -FilePath $Log -Append
+  $exit = $LASTEXITCODE
+  $ErrorActionPreference = $old
+  if ($exit -ne 0) {
+    Warn "The installer did not build (the portable program is ready). Send this file: $Log"
+  } else {
+    Step 'Sealing QsCrypt into the installer with the activation code'
+    $stub = Join-Path $Desktop 'target\setup-stub.exe'
+    Copy-Item (Join-Path $Desktop 'target\release\QsCrypt-Setup.exe') $stub -Force
+    cargo run --quiet --release --manifest-path tools\pepper\Cargo.toml -- $stub --pepper-file $PepperFile
+    if ($LASTEXITCODE -ne 0) { throw 'Writing the pepper into the installer failed.' }
+    $SetupOut = Join-Path $dist "QsCrypt-Setup-$ver.exe"
+    $rep = Join-Path $Desktop 'target\setup-report.json'
+    Remove-Item $SetupOut, "$SetupOut.sha256", $rep -Force -ErrorAction SilentlyContinue
+    $a = @('--pack', '--out', "`"$SetupOut`"", '--version', $ver, '--report', "`"$rep`"", "`"QsCrypt.exe=$final`"")
+    $dk = Join-Path $pack 'DokanSetup.exe'
+    if (Test-Path $dk) { $a += "`"DokanSetup.exe=$dk`"" }
+    $rd = Join-Path $pack 'README-ar.txt'
+    if (Test-Path $rd) { $a += "`"README-ar.txt=$rd`"" }
+    $env:QS_SETUP_CODE = $ActCode
+    $p = Start-Process -FilePath $stub -ArgumentList ($a -join ' ') -Wait -PassThru
+    Remove-Item Env:QS_SETUP_CODE -ErrorAction SilentlyContinue
+    if ($p.ExitCode -ne 0 -or -not (Test-Path $SetupOut)) { throw "Making the installer failed: $(Get-Content $rep -Raw -ErrorAction SilentlyContinue)" }
+
+    Step 'Checking the installer opens with the code'
+    $rep2 = Join-Path $Desktop 'target\setup-verify.json'
+    $env:QS_SETUP_CODE = $ActCode
+    $p = Start-Process -FilePath $SetupOut -ArgumentList "--verify --report `"$rep2`"" -Wait -PassThru
+    Remove-Item Env:QS_SETUP_CODE -ErrorAction SilentlyContinue
+    if ($p.ExitCode -ne 0) { Remove-Item $SetupOut -Force -ErrorAction SilentlyContinue; throw "The installer does not open with the code: $(Get-Content $rep2 -Raw -ErrorAction SilentlyContinue)" }
+    Write-Host "Inside: $((Get-Content $rep2 -Raw | ConvertFrom-Json).message)"
+    $SetupHash = (Get-FileHash $SetupOut -Algorithm SHA256).Hash.ToLower()
+    Set-Content -Path "$SetupOut.sha256" -Encoding ascii -Value "$SetupHash  QsCrypt-Setup-$ver.exe"
+    Remove-Item $stub, $rep, $rep2 -Force -ErrorAction SilentlyContinue
   }
-  $made = @(Get-ChildItem -LiteralPath $nsisOut -Filter '*-setup.exe' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending)
-  if (-not $made.Count) { throw "The Setup file was not found in $nsisOut" }
-  $setup = Join-Path $dist "QsCrypt-$ver-setup.exe"
-  Copy-Item $made[0].FullName $setup -Force
-  $setupHash = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
-  Set-Content -Path "$setup.sha256" -Encoding ascii -Value "$setupHash  QsCrypt-$ver-setup.exe"
 }
+$ActCode = ''
 
 Write-Host "`nDONE." -ForegroundColor Cyan
-if ($setup) {
-  Write-Host "Setup   : $setup" -ForegroundColor Cyan
-  Write-Host "          (one file for your friends; it asks for the activation code on first start)"
+if ($SetupOut) {
+  Write-Host "INSTALLER (share this file): $SetupOut" -ForegroundColor Cyan
+  Write-Host "  Its password is the activation code. SHA-256: $SetupHash"
 }
-Write-Host "Program : $final"
-Write-Host "Zip     : $zip"
-Write-Host "SHA-256 : $hash"
+Write-Host "Portable program : $final"
+Write-Host "Portable zip     : $zip"
+Write-Host "SHA-256 (exe)    : $hash"
+if ($SetupOut) { Start-Process explorer.exe "/select,`"$SetupOut`"" }
 if (-not $PepperFile) {
   Warn 'Built WITHOUT the pepper: QsCrypt.exe will stop at the activation screen.'
   Warn 'Put QS_ACTIVATION_PEPPER.txt on the Desktop and run build-windows.bat again (about a minute).'

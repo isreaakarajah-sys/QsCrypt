@@ -69,7 +69,7 @@ fun LinkScreen() {
     // comparison code), no key.
     var offer by rememberSaveable { mutableStateOf<String?>(null) }
     var answerJson by rememberSaveable { mutableStateOf<String?>(null) }
-    val answer = answerJson?.let { runCatching { JSONObject(it) }.getOrNull() }
+    val answer = remember(answerJson) { answerJson?.let { runCatching { JSONObject(it) }.getOrNull() } }
     var waitingFinal by rememberSaveable { mutableStateOf(false) }
     var scanning by rememberSaveable { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }

@@ -24,6 +24,7 @@ desktop/target/
 desktop/dist/
 desktop/tools/pepper/target/
 desktop/src-tauri/gen/
+desktop/setup/src-tauri/gen/
 desktop/build/DokanSetup.exe
 QS_ACTIVATION_PEPPER.txt
 QS_ACTIVATION_CODE.txt
@@ -39,3 +40,5 @@ QS_*.txt
 *.otf
 !android/app/src/main/res/font/ibm_plex_mono_*.ttf
 !desktop/ui/fonts/plex-mono-*.ttf
+!desktop/setup/ui/fonts/plex-mono-*.ttf
+desktop/build-log.txt

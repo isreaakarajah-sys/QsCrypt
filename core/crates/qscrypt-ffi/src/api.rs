@@ -486,6 +486,44 @@ pub fn open_asset(data: &[u8], password: &[u8]) -> Option<Vec<u8>> {
     r
 }
 
+/// Argon2id parameters of the sealed fonts (seal_assets.py), reused by the Windows installer.
+pub const ASSET_MEMORY_KIB: u32 = 128 * 1024;
+pub const ASSET_PASSES: u32 = 4;
+
+/// Seals `plain` like the fonts: Argon2id(password + this build's pepper).
+/// Only a build whose pepper was written (desktop/tools/pepper) seals anything
+/// another finished build can open.
+pub fn seal_asset(plain: &[u8], password: &[u8]) -> Option<Vec<u8>> {
+    let mut input = Vec::with_capacity(password.len() + 32);
+    input.extend_from_slice(password);
+    input.extend_from_slice(&crate::pepper::get());
+    let r = qsc::seal_asset(backend(), &input, plain, ASSET_MEMORY_KIB, ASSET_PASSES, 1).ok();
+    qscrypt_core::util::wipe(&mut input);
+    r
+}
+
+/// Whether this build carries a real pepper (written after the build by
+/// android/tools/pepper.py or desktop/tools/pepper).
+pub fn pepper_written() -> bool {
+    crate::pepper::written()
+}
+
+/// The activation code as the fonts were sealed with it: letters and digits
+/// only, upper case, digits in English ("k7mp-q4xr", "K7MPQ4XR" and the same
+/// typed with ٧ and ٤ on an Arabic keyboard are one code, as in the app).
+pub fn normalize_activation(code: &str) -> String {
+    code.chars().map(english_digit).filter(|c| c.is_alphanumeric()).flat_map(|c| c.to_uppercase()).collect()
+}
+
+/// ٠-٩ (Arabic keyboards) and ۰-۹ (Persian) as 0-9: the code is written in English digits.
+fn english_digit(c: char) -> char {
+    match c {
+        '\u{0660}'..='\u{0669}' => char::from(b'0' + (c as u32 - 0x0660) as u8),
+        '\u{06F0}'..='\u{06F9}' => char::from(b'0' + (c as u32 - 0x06F0) as u8),
+        c => c,
+    }
+}
+
 pub fn pin_hash(pin: &[u8], salt: &[u8]) -> Option<Vec<u8>> {
     let mut out = vec![0u8; 32];
     qscrypt_core::kdf::pbkdf2(backend(), Prf::Sha512, pin, salt, 120_000, &mut out, &AtomicBool::new(false)).ok()?;
@@ -507,6 +545,14 @@ mod tests {
         let mut p = std::env::temp_dir();
         p.push(format!("qscrypt-ffi-{}-{name}", std::process::id()));
         p
+    }
+
+    #[test]
+    fn activation_codes_read_arabic_digits_as_english() {
+        assert_eq!(normalize_activation("k7mp-q4xr"), "K7MPQ4XR");
+        assert_eq!(normalize_activation("k٧mp q٤xr"), "K7MPQ4XR");
+        assert_eq!(normalize_activation("AB۱۲۳۴"), "AB1234");
+        assert_eq!(normalize_activation("١٢٣٤-٥٦٧٨"), "12345678");
     }
 
     #[test]
