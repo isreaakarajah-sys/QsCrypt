@@ -216,8 +216,8 @@ def render(out, fonts, W=384.0, H=832.0, den=2.8125, status=28.0, nav=48.0, seco
 
     # Footer.
     eh = line_h(xl, 16 * kv)
-    ew = width(xl, 16 * kv, "الإصدار الأول")
-    text_box(xl, 16 * kv, "الإصدار الأول", WPX / 2 - ew / 2, y, IVORY)
+    ew = width(xl, 16 * kv, "النسخة الأولى")
+    text_box(xl, 16 * kv, "النسخة الأولى", WPX / 2 - ew / 2, y, IVORY)
     cy = y + dp(eh) / 2
     d.line([(WPX / 2 - ew / 2 - dp(12 + 34 * kv), cy), (WPX / 2 - ew / 2 - dp(12 * kv), cy)], fill=BRASS + (153,), width=round(den))
     d.line([(WPX / 2 + ew / 2 + dp(12 * kv), cy), (WPX / 2 + ew / 2 + dp(12 + 34 * kv), cy)], fill=BRASS + (153,), width=round(den))

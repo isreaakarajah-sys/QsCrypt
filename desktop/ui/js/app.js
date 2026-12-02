@@ -57,7 +57,7 @@ const TitleBar = {
       <template v-else>
         <img class="mark" src="img/vd/qs_emblem.svg" alt="">
         <img class="word" src="img/vd/qs_wordmark.svg" alt="QsCrypt">
-        <span class="ver">{{ S.info ? S.info.version.replace(/\\.0$/, '') : '' }}</span>
+        <span class="ver">النسخة الأولى</span>
         <span v-if="S.profile === 'decoy' && false"></span>
         <template v-if="where"><span class="sep"></span><span class="where">{{ where }}</span></template>
         <span v-if="S.info && S.info.elevated" class="tag outline" style="margin-inline-start:6px" title="يعمل كمدير">مدير</span>

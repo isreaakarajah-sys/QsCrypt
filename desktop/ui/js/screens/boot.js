@@ -78,7 +78,7 @@ export const Splash = {
       <div class="medal b"><img class="star" src="img/star.svg" style="width:15px;height:15px"></div>
     </div>
     <i class="sp" style="flex:.8"></i>
-    <div class="edition a-foot"><i class="rule"></i><span>الإصدار الأول</span><i class="rule"></i></div>
+    <div class="edition a-foot"><i class="rule"></i><span>النسخة الأولى</span><i class="rule"></i></div>
     <div class="sig a-foot"><img src="img/vd/qs_signature.svg" alt="SaJedApps"><span>© 2026</span></div>
     <div class="prog a-foot"><i :style="{width: pct + '%'}"></i></div>
     <div class="hint a-hint">اضغط في أي مكان للمتابعة</div><i style="height:16px;flex:none"></i>

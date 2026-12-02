@@ -137,11 +137,11 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
-          name: QsCrypt 1.0.${{ github.run_number }} · الإصدار الأول
+          name: QsCrypt 1.0.${{ github.run_number }} · النسخة الأولى
           prerelease: false
           files: dist/*
           body: |
-            الإصدار الأول، مبني تلقائياً من `main` (commit ${{ github.sha }}).
+            النسخة الأولى، مبنية تلقائياً من `main` (commit ${{ github.sha }}).
 
             - `modern-arm64`: للهواتف الحديثة (64-بت، أندرويد 7 فأحدث). الأصغر والأسرع.
             - `old-phones-armv7`: للهواتف القديمة (32-بت، أندرويد 7 فأحدث).

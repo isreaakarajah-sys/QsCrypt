@@ -419,7 +419,7 @@ fun SettingsScreen() {
                 SettingRow(R.drawable.ic_share, "شارك التطبيق", "أرسله لصديق عبر البلوتوث أو المشاركة القريبة", onClick = { shareApk(context) })
                 SettingRow(R.drawable.ic_archive, "النسخة الاحتياطية المشفّرة", "الهوية وجهات الاتصال وقائمة الخزنات، بكلمة مرور", onClick = { AppState.push(Screen.Backup) })
                 SettingRow(R.drawable.ic_doc, "سجل التشخيص", "الأعطال والأخطاء، لإرسالها للمطوّر عند الحاجة", onClick = { AppState.push(Screen.Diag) })
-                SettingRow(R.drawable.ic_info, "حول QsCrypt", "الإصدار ${appVersion(context)}", onClick = { AppState.push(Screen.About) })
+                SettingRow(R.drawable.ic_info, "حول QsCrypt", RELEASE_NAME, onClick = { AppState.push(Screen.About) })
             }
             Gap(24.dp)
         }
@@ -506,12 +506,10 @@ fun AboutScreen() {
             Gap(16.dp)
             Image(painterResource(R.drawable.qs_wordmark), contentDescription = "QsCrypt", modifier = Modifier.size(width = 180.dp, height = 45.dp))
             Gap(10.dp)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Tag("الإصدار ${appVersion(context)}")
-                Tag(RELEASE_NAME, TagKind.Brass)
-            }
+            Tag(RELEASE_NAME, TagKind.Brass)
             Gap(6.dp)
-            Text("المحرك $engine", style = T.mono.copy(color = Qs.brass, fontSize = 13.sp))
+            // The build number, for telling builds apart; the version's name is RELEASE_NAME.
+            Text("البناء ${appVersion(context)} · المحرك $engine", style = T.mono.copy(color = Qs.brass, fontSize = 13.sp))
             Gap(10.dp)
             Text(
                 "$DEVELOPER  ©  $RELEASE_YEAR",
@@ -533,7 +531,7 @@ fun AboutScreen() {
         Gap(12.dp)
         QsCard {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("في هذا الإصدار", style = T.item)
+                Text("في هذه النسخة", style = T.item)
                 listOf(
                     "فتح وإنشاء حاويات VeraCrypt وTrueCrypt، مع المجلد المخفي وحمايته وملفات المفاتيح وPIM",
                     "فتح أقراص BitLocker من ويندوز بكلمة المرور أو مفتاح الاسترداد، وإنشاؤها كملف VHD أو على فلاشة",

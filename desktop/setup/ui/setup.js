@@ -126,9 +126,8 @@
   const UNINSTALL_STEPS = [['confirm', 'st_confirm'], ['progress', 'st_remove'], ['done', 'st_removed']];
 
   function titlebar() {
-    const version = S.mode === 'uninstall' ? installed() && installed().version : S.info && S.info.version;
     return `<header class="tb">
-      <div class="brand"><img src="img/emblem.svg" alt=""><span class="name">QsCrypt</span>${A(S.mode === 'uninstall' ? 'tb_uninstall' : 'tb_install', 'what')}${version ? `<span class="pill">${esc(version)}</span>` : ''}</div>
+      <div class="brand"><img src="img/emblem.svg" alt=""><span class="name">QsCrypt</span>${A(S.mode === 'uninstall' ? 'tb_uninstall' : 'tb_install', 'what')}</div>
       <div class="drag" data-tauri-drag-region></div>
       <button class="wbtn" data-act="min" title="تصغير" aria-label="تصغير">${ic('minus')}</button>
       <button class="wbtn x" data-act="close" title="إغلاق" aria-label="إغلاق" ${S.busy ? 'disabled' : ''}>${ic('x')}</button>
@@ -162,7 +161,7 @@
     const mb = S.info.size ? (S.info.size / 1048576).toFixed(1).replace(/\.0$/, '') : '—';
     const tail = i
       ? `<div class="note brass">${ic('refresh')}${A('w_update')}</div>`
-      : `<div class="meta"><span>${A('m_version')}${num(S.info.version || '')}</span><span>${A('m_size')}${num(mb)}${A('m_mb')}</span><span>${A('m_user')}</span></div>`;
+      : `<div class="meta"><span>${A('m_size')}${num(mb)}${A('m_mb')}</span><span>${A('m_user')}</span></div>`;
     return {
       body: `<div class="welcome"><div class="eyebrow">${A('eb1')}</div>
         <h1>${A('w_title')}</h1>

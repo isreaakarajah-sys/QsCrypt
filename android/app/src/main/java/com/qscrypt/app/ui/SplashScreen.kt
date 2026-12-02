@@ -108,7 +108,7 @@ private val DUA = listOf(
     "اللَّهُمَّ أَنْفِذْ بِنَا قَدَرَكَ فِيهِمْ",
 )
 const val RELEASE_YEAR = "2026"
-const val RELEASE_NAME = "الإصدار الأول"
+const val RELEASE_NAME = "النسخة الأولى"
 const val DEVELOPER = "SaJedApps"
 
 // Layout rules. android/tools/splash_preview.py (frame "cartouche") follows the

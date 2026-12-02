@@ -444,7 +444,7 @@ fun QscDecryptScreen(uriString: String, name: String, size: Long) {
         when {
             unreadable -> Note("تعذّرت قراءة الملف. ربما نُقل أو أنه ليس ملف QsCrypt سليماً.", icon = R.drawable.ic_alert, color = Qs.coral)
             burned -> Note("هذا الملف للفتح مرة واحدة، وقد فُتح من قبل على هذا الهاتف.", icon = R.drawable.ic_alert, color = Qs.coral)
-            version == 1 -> Note("ملف QsCrypt من الإصدار الأول: يُفتح بكلمة المرور فقط.")
+            version == 1 -> Note("ملف QsCrypt بالصيغة الأولى: يُفتح بكلمة المرور فقط.")
             else -> Note("الملف مشفّر بثلاث طبقات (AES ثم Twofish ثم XChaCha20-Poly1305). يُحفظ الأصل في المكان الذي تختاره.")
         }
         if (!burned && !unreadable && version > 0) {

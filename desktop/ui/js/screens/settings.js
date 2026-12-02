@@ -71,7 +71,7 @@ export const Settings = {
 
     <div class="section"><span class="t">حول</span></div>
     <div class="rows">
-      <set-row icon="info" title="حول QsCrypt" :sub="'الإصدار ' + (S.info ? S.info.version : '') + ' · بصمة البرنامج ونسخة منه'" click @click="C.go('About', {title: 'حول'})"></set-row>
+      <set-row icon="info" title="حول QsCrypt" sub="النسخة الأولى · بصمة البرنامج ونسخة منه" click @click="C.go('About', {title: 'حول'})"></set-row>
     </div>
     <div style="height:10px"></div>
   </div>`,
@@ -157,7 +157,7 @@ export const About = {
     <div class="head"><button class="back" @click="C.back()"><i class="ic i-back"></i></button><div class="grow"><h1 style="font-size:19px">حول QsCrypt</h1></div></div>
     <div class="card" style="display:flex;gap:16px;align-items:center;margin-top:12px">
       <img src="img/vd/qs_emblem.svg" style="width:58px;height:58px">
-      <div style="flex:1"><img src="img/vd/qs_wordmark.svg" style="height:22px"><div class="t-small" style="margin-top:6px">صَوْنُ الأماناتِ وتحصينُ الأسرار · الإصدار {{ S.info.version }} · المحرك {{ S.info.engine }}</div>
+      <div style="flex:1"><img src="img/vd/qs_wordmark.svg" style="height:22px"><div class="t-small" style="margin-top:6px">صَوْنُ الأماناتِ وتحصينُ الأسرار · النسخة الأولى<div class="t-small">البناء {{ S.info.version }} · المحرك {{ S.info.engine }}</div></div>
         <div class="t-small">SaJedApps © 2026</div></div>
     </div>
     <div class="section"><span class="t">بصمة البرنامج (SHA-256)</span></div>
