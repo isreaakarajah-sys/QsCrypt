@@ -443,7 +443,7 @@ pub extern "system" fn Java_com_qscrypt_app_QsCore_openAsset<'local>(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_qscrypt_app_QsCore_randomBytes<'local>(mut env: JNIEnv<'local>, _this: JObject<'local>, n: jint) -> jbyteArray {
+pub extern "system" fn Java_com_qscrypt_app_QsCore_randomBytes<'local>(env: JNIEnv<'local>, _this: JObject<'local>, n: jint) -> jbyteArray {
     match catch_unwind(|| api::random_bytes(n.clamp(0, 1 << 20) as usize)) {
         Ok(Some(b)) => env.byte_array_from_slice(&b).map(|a| a.into_raw()).unwrap_or(std::ptr::null_mut()),
         _ => std::ptr::null_mut(),

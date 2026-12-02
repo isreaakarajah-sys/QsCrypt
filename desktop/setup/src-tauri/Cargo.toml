@@ -1,0 +1,28 @@
+[package]
+name = "qscrypt-setup"
+version = "1.0.0"
+description = "QsCrypt Setup: installs QsCrypt on Windows, opened with the activation code"
+edition = "2021"
+publish = false
+license = "Proprietary"
+
+[[bin]]
+name = "QsCrypt-Setup"
+path = "src/main.rs"
+
+[features]
+default = ["custom-protocol"]
+# Serves ui/ from inside the exe.
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+# The same Tauri features as the app, so one build of Tauri serves both.
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+qscrypt-core = { path = "../../../core/crates/qscrypt-core" }
+qscrypt-ffi = { path = "../../../core/crates/qscrypt-ffi" }

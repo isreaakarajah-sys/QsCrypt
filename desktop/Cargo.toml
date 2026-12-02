@@ -1,6 +1,6 @@
 # QsCrypt for Windows. Build with build-windows.bat (see BUILD-WINDOWS.md).
 [workspace]
-members = ["src-tauri"]
+members = ["src-tauri", "setup/src-tauri"]
 exclude = ["tools/pepper"]
 resolver = "2"
 

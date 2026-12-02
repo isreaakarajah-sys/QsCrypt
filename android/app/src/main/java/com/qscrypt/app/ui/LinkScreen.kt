@@ -24,6 +24,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,9 +64,12 @@ fun LinkScreen() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var linked by remember { mutableStateOf(Linked.group(context)) }
-    var offer by remember { mutableStateOf<String?>(null) }
-    var answer by remember { mutableStateOf<JSONObject?>(null) }
-    var waitingFinal by remember { mutableStateOf(false) }
+    // Saved across the camera app: Android may close QsCrypt while a photo
+    // is taken, and the linking must go on where it was.
+    var offer by rememberSaveable { mutableStateOf<String?>(null) }
+    var answerText by rememberSaveable { mutableStateOf<String?>(null) }
+    val answer = remember(answerText) { answerText?.let { runCatching { JSONObject(it) }.getOrNull() } }
+    var waitingFinal by rememberSaveable { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var confirmUnlink by remember { mutableStateOf(false) }
@@ -84,7 +88,7 @@ fun LinkScreen() {
                 busy = false
                 if (r.ok) {
                     offer = t
-                    answer = r.json
+                    answerText = r.json.toString()
                 } else {
                     message = r.error
                 }
@@ -116,7 +120,7 @@ fun LinkScreen() {
                     )
                     linked = Linked.group(context)
                     offer = null
-                    answer = null
+                    answerText = null
                     waitingFinal = false
                     message = "تم الربط. بطاقتك الآن مشتركة بين الهاتف والحاسوب: أرسلها من جديد لجهات اتصالك ليشفّروا للجهازين معاً."
                 } else {
@@ -287,7 +291,7 @@ fun LinkScreen() {
                 }
                 Gap(8.dp)
                 SecondaryButton("إلغاء", enabled = !busy) {
-                    answer = null
+                    answerText = null
                     offer = null
                     waitingFinal = false
                 }

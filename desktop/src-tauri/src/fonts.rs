@@ -73,27 +73,30 @@ pub fn activation_state() -> bool {
     !loaded().lock().unwrap_or_else(|e| e.into_inner()).is_empty()
 }
 
-/// True and the fonts unlocked if the code is right. Slow on purpose (Argon2id, 128 MiB).
+/// Opens the fonts with `code` and keeps them for this Windows account
+/// (DPAPI), so the code is not asked again. Slow on purpose (Argon2id, 128 MiB).
+pub fn activate_now(code: &str) -> Result<bool, String> {
+    let mut key = normalize(code).into_bytes();
+    let plain = std::panic::catch_unwind(|| qscrypt_ffi::open_asset(SEALED, &key)).ok().flatten();
+    qscrypt_core::util::wipe(&mut key);
+    let Some(mut plain) = plain else {
+        return Ok(false);
+    };
+    let Some(map) = parse(&plain) else {
+        qscrypt_core::util::wipe(&mut plain);
+        return Ok(false);
+    };
+    let saved = crate::app::secret_store(STORE, &plain);
+    qscrypt_core::util::wipe(&mut plain);
+    saved?;
+    *loaded().lock().unwrap_or_else(|e| e.into_inner()) = map;
+    Ok(true)
+}
+
+/// True and the fonts unlocked if the code is right.
 #[tauri::command]
 pub async fn activate(code: String) -> Result<bool, String> {
-    crate::engine::blocking(move || {
-        let mut key = normalize(&code).into_bytes();
-        let plain = std::panic::catch_unwind(|| qscrypt_ffi::open_asset(SEALED, &key)).ok().flatten();
-        qscrypt_core::util::wipe(&mut key);
-        let Some(mut plain) = plain else {
-            return Ok(false);
-        };
-        let Some(map) = parse(&plain) else {
-            qscrypt_core::util::wipe(&mut plain);
-            return Ok(false);
-        };
-        let saved = crate::app::secret_store(STORE, &plain);
-        qscrypt_core::util::wipe(&mut plain);
-        saved?;
-        *loaded().lock().unwrap_or_else(|e| e.into_inner()) = map;
-        Ok(true)
-    })
-    .await?
+    crate::engine::blocking(move || activate_now(&code)).await?
 }
 
 /// Build check (`QsCrypt.exe --verify-activation=<file>`): whether a code
@@ -110,6 +113,35 @@ pub fn verify(code: &str) -> bool {
         }
         None => false,
     }
+}
+
+/// Build tool for changing the activation code (`QsCrypt.exe --reseal-fonts=<file>`):
+/// the fonts sealed in this exe, opened with the `old` code and sealed again
+/// with the `new` one and this exe's pepper, checked to open with `new`.
+/// No plain copy of the fonts is written anywhere. None if `old` is wrong.
+pub fn reseal(old: &str, new: &str) -> Option<Vec<u8>> {
+    let mut new_key = normalize(new).into_bytes();
+    let mut old_key = normalize(old).into_bytes();
+    let plain = if new_key.is_empty() || !qscrypt_ffi::pepper_written() {
+        None
+    } else {
+        std::panic::catch_unwind(|| qscrypt_ffi::open_asset(SEALED, &old_key)).ok().flatten()
+    };
+    qscrypt_core::util::wipe(&mut old_key);
+    let sealed = plain.as_ref().filter(|p| parse(p).is_some()).and_then(|p| {
+        let s = qscrypt_ffi::seal_asset(p, &new_key)?;
+        let back = std::panic::catch_unwind(|| qscrypt_ffi::open_asset(&s, &new_key)).ok().flatten();
+        let same = back.as_deref() == Some(&p[..]);
+        if let Some(mut b) = back {
+            qscrypt_core::util::wipe(&mut b);
+        }
+        same.then_some(s)
+    });
+    if let Some(mut p) = plain {
+        qscrypt_core::util::wipe(&mut p);
+    }
+    qscrypt_core::util::wipe(&mut new_key);
+    sealed
 }
 
 /// Whether this build can activate at all: an exe without its pepper (built

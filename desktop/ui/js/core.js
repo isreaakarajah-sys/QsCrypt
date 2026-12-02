@@ -568,11 +568,12 @@ export async function copyText(text, clearAfter = 0) {
   } catch { fail('تعذّر النسخ إلى الحافظة'); }
 }
 
-/** A QR picture (data: URL) for text, with the vendored generator. */
-export function qrDataUrl(text, cell = 6, margin = 4) {
+function makeQr(text) {
   // Cards, links and messages are base45: alphanumeric mode holds them compactly.
+  // Long codes use level L: fewer, bigger modules, which a phone reads off a
+  // screen far more easily (a screen shows them undamaged anyway).
   const alnum = /^[0-9A-Z $%*+\-./:]*$/.test(text);
-  const qr = window.qrcode(0, text.length > 3000 ? 'L' : 'M');
+  const qr = window.qrcode(0, text.length > 1000 ? 'L' : 'M');
   if (alnum) qr.addData(text, 'Alphanumeric');
   else {
     let s = '';
@@ -580,6 +581,10 @@ export function qrDataUrl(text, cell = 6, margin = 4) {
     qr.addData(s, 'Byte');
   }
   qr.make();
+  return qr;
+}
+
+function drawQr(qr, cell, margin) {
   const n = qr.getModuleCount();
   const size = (n + margin * 2) * cell;
   const c = document.createElement('canvas');
@@ -592,19 +597,41 @@ export function qrDataUrl(text, cell = 6, margin = 4) {
   return c.toDataURL('image/png');
 }
 
-/** Text of a QR code in a picture file of this PC (or null). */
+/** A QR picture (data: URL) for text, with the vendored generator. */
+export function qrDataUrl(text, cell = 6, margin = 4) {
+  return drawQr(makeQr(text), cell, margin);
+}
+
+/** A QR picture for this screen, about `css` CSS pixels wide, with a whole
+ *  number of device pixels per module (sharp, never resampled). Show it at
+ *  exactly `css` pixels: { url, css }. */
+export function qrFit(text, css, margin = 4) {
+  const qr = makeQr(text);
+  const n = qr.getModuleCount() + margin * 2;
+  const dpr = window.devicePixelRatio || 1;
+  const cell = Math.max(1, Math.floor((css * dpr) / n));
+  return { url: drawQr(qr, cell, margin), css: (n * cell) / dpr };
+}
+
+/** Text of a QR code in a picture file of this PC (or null): a photo or a
+ *  screenshot, tried at several sizes like the phone does. */
 export async function readQrFromFile(path) {
   try {
     const bytes = new Uint8Array(await invoke('fs_read', { path, max: 32 << 20 }));
     const img = await createImageBitmap(new Blob([bytes]));
+    const big = Math.max(img.width, img.height);
     const c = document.createElement('canvas');
-    const scale = Math.min(1, 1600 / Math.max(img.width, img.height));
-    c.width = Math.round(img.width * scale); c.height = Math.round(img.height * scale);
-    const g = c.getContext('2d');
-    g.drawImage(img, 0, 0, c.width, c.height);
-    const d = g.getImageData(0, 0, c.width, c.height);
-    const r = window.jsQR(d.data, d.width, d.height, { inversionAttempts: 'attemptBoth' });
-    return r ? r.data : null;
+    const g = c.getContext('2d', { willReadFrequently: true });
+    for (const side of [1600, 2400, 1000, 3200]) {
+      const scale = Math.min(1, side / big);
+      c.width = Math.max(1, Math.round(img.width * scale)); c.height = Math.max(1, Math.round(img.height * scale));
+      g.drawImage(img, 0, 0, c.width, c.height);
+      const d = g.getImageData(0, 0, c.width, c.height);
+      const r = window.jsQR(d.data, d.width, d.height, { inversionAttempts: 'attemptBoth' });
+      if (r && r.data) return r.data;
+      if (big <= side) break;
+    }
+    return null;
   } catch { return null; }
 }
 

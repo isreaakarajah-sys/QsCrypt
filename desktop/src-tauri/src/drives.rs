@@ -210,7 +210,7 @@ fn bus_name(b: u32) -> Option<&'static str> {
 
 /// External drives (USB, SD cards), never the disk Windows runs from.
 #[tauri::command]
-pub async fn drives_list() -> Result<Vec<DriveDesc>, String> {
+pub async fn drives_list() -> std::result::Result<Vec<DriveDesc>, String> {
     crate::engine::blocking(|| {
         let vols = volumes();
         let system = system_disks(&vols);
@@ -337,7 +337,7 @@ fn lock_volumes(number: u32) -> std::result::Result<Vec<File>, String> {
 /// Opens drive `number` for the engine (administrator only). Returns the
 /// same JSON as Android's `usb.open`, with the handle to use as `src.usb`.
 #[tauri::command]
-pub async fn drive_open(number: u32, write: bool) -> Result<String, String> {
+pub async fn drive_open(number: u32, write: bool) -> std::result::Result<String, String> {
     crate::engine::blocking(move || {
         if !crate::win::is_elevated() {
             return Ok(qscrypt_ffi::err_json("needs_admin", "administrator rights are needed for whole drives"));
@@ -377,7 +377,7 @@ pub async fn drive_open(number: u32, write: bool) -> Result<String, String> {
 
 /// Safe removal after QsCrypt closed the drive: flush, then eject the medium.
 #[tauri::command]
-pub async fn drive_eject(number: u32) -> Result<bool, String> {
+pub async fn drive_eject(number: u32) -> std::result::Result<bool, String> {
     crate::engine::blocking(move || {
         let Some(f) = open_device(&format!("\\\\.\\PhysicalDrive{number}"), true, false) else {
             return false;

@@ -24,7 +24,9 @@ desktop/target/
 desktop/dist/
 desktop/tools/pepper/target/
 desktop/src-tauri/gen/
+desktop/setup/src-tauri/gen/
 desktop/build/DokanSetup.exe
 QS_ACTIVATION_PEPPER.txt
 QS_ACTIVATION_CODE.txt
 *.pepper-tmp
+desktop/build-log.txt

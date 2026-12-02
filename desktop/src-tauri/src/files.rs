@@ -3,7 +3,6 @@
 //! pictures to hide data in), and the exe itself (its fingerprint, a copy
 //! for a friend). Dialogs come from the dialog plugin's JavaScript API.
 
-use qscrypt_core::crypto::Backend as _;
 use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};

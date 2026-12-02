@@ -409,10 +409,51 @@ pub fn open_asset(backend: &dyn Backend, password: &[u8], data: &[u8]) -> Result
     Ok(out)
 }
 
+/// Seals `plain` for `open_asset`, exactly as `android/tools/seal_assets.py`
+/// does (the Windows installer seals the program it carries this way).
+pub fn seal_asset(backend: &dyn Backend, password: &[u8], plain: &[u8], memory: u32, passes: u32, lanes: u32) -> Result<Vec<u8>> {
+    if !(8..=1 << 20).contains(&memory) || !(1..=16).contains(&passes) || !(1..=16).contains(&lanes) || memory < 8 * lanes {
+        return Err(Error::corrupt("asset parameters out of range"));
+    }
+    let mut header = [0u8; ASSET_HEADER];
+    header[..8].copy_from_slice(&ASSET_MAGIC);
+    header[8..12].copy_from_slice(&memory.to_le_bytes());
+    header[12..16].copy_from_slice(&passes.to_le_bytes());
+    header[16..20].copy_from_slice(&lanes.to_le_bytes());
+    backend.fill_random(&mut header[20..ASSET_HEADER])?;
+    let mut key = Secret::new(32);
+    backend.argon2id(password, &header[20..36], memory, passes, lanes, &mut key)?;
+    let nonce: [u8; 24] = header[36..60].try_into().unwrap();
+    let mut out = Vec::with_capacity(ASSET_HEADER + plain.len() + TAG_LEN);
+    out.extend_from_slice(&header);
+    out.extend_from_slice(plain);
+    let tag = backend.xchacha_seal(key[..].try_into().unwrap(), &nonce, &header, &mut out[ASSET_HEADER..])?;
+    out.extend_from_slice(&tag);
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::reference::RefBackend;
+
+    #[test]
+    fn sealed_asset_opens_with_its_password_only() {
+        let b = RefBackend::with_fakes();
+        let plain: Vec<u8> = (0..5000).map(|i| (i * 7 % 251) as u8).collect();
+        let blob = seal_asset(&b, b"K7MPQ4XR+pepper", &plain, 64, 1, 1).unwrap();
+        assert_eq!(&blob[..8], b"QSASSET1");
+        assert_eq!(blob.len(), 60 + plain.len() + 16);
+        assert!(!blob.windows(32).any(|w| w == &plain[..32]));
+        assert_eq!(open_asset(&b, b"K7MPQ4XR+pepper", &blob).unwrap(), plain);
+        assert!(matches!(open_asset(&b, b"K7MPQ4XR+other", &blob), Err(Error::WrongPassword)));
+        let mut bad = blob.clone();
+        bad[100] ^= 1;
+        assert!(matches!(open_asset(&b, b"K7MPQ4XR+pepper", &bad), Err(Error::WrongPassword)));
+        // Two seals of the same data differ (fresh salt and nonce).
+        assert_ne!(seal_asset(&b, b"pw", &plain, 64, 1, 1).unwrap()[20..60], seal_asset(&b, b"pw", &plain, 64, 1, 1).unwrap()[20..60]);
+        assert!(seal_asset(&b, b"pw", &plain, 4, 1, 1).is_err());
+    }
 
     #[test]
     fn asset_rejects_garbage() {

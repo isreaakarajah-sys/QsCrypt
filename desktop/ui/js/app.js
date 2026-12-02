@@ -31,12 +31,9 @@ const RAIL = [
 
 const TitleBar = {
   setup() {
-    const maxed = ref(false);
     const focused = ref(true);
     const w = appWindow();
     onMounted(async () => {
-      maxed.value = await w.isMaximized();
-      w.onResized(async () => (maxed.value = await w.isMaximized()));
       w.onFocusChanged(({ payload }) => (focused.value = payload));
     });
     const where = computed(() => {
@@ -49,12 +46,13 @@ const TitleBar = {
     const jobs = computed(() => C.runningJobs().length);
     const lockAll = async () => { await C.closeAllSessions(); C.toast('أُقفلت كل الخزنات'); };
     const disguised = computed(() => S.screen === 'calc');
-    return { S, maxed, focused, where, open, jobs, lockAll, disguised,
-      min: () => w.minimize(), max: () => w.toggleMaximize(), close: () => w.close(),
-      showJobs: () => (S.jobsOpen = !S.jobsOpen), dbl: () => w.toggleMaximize(), drag: (e) => { if (e.buttons === 1 && e.detail === 1) w.startDragging(); } };
+    // A fixed 960x600 window: no maximize, by button or by double click.
+    return { S, focused, where, open, jobs, lockAll, disguised,
+      min: () => w.minimize(), close: () => w.close(),
+      showJobs: () => (S.jobsOpen = !S.jobsOpen), drag: (e) => { if (e.buttons === 1 && e.detail === 1) w.startDragging(); } };
   },
   template: `<div class="titlebar" :class="{blur: !focused}">
-    <div class="drag" @mousedown="drag" @dblclick="dbl">
+    <div class="drag" @mousedown="drag">
       <template v-if="disguised"><i class="ic s18 i-calc" style="color:#F39C33"></i><span class="where" style="color:var(--ivory)">الآلة الحاسبة</span></template>
       <template v-else>
         <img class="mark" src="img/vd/qs_emblem.svg" alt="">
@@ -72,7 +70,6 @@ const TitleBar = {
     </div>
     <div class="ctl">
       <button title="تصغير" @click="min"><svg viewBox="0 0 10 10"><path d="M1 5h8"/></svg></button>
-      <button :title="maxed ? 'استعادة' : 'تكبير'" @click="max"><svg viewBox="0 0 10 10"><template v-if="maxed"><rect x="1.5" y="3" width="5.5" height="5.5" rx=".8"/><path d="M3 3V1.8h5.2V7H7"/></template><rect v-else x="1.5" y="1.5" width="7" height="7" rx="1"/></svg></button>
       <button class="x" title="إغلاق" @click="close"><svg viewBox="0 0 10 10"><path d="M2 2l6 6M8 2l-6 6"/></svg></button>
     </div>
   </div>`,
