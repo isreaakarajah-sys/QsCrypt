@@ -46,6 +46,85 @@ $down = Downloads-Folder
 $desk = [Environment]::GetFolderPath('Desktop')
 $docs = [Environment]::GetFolderPath('MyDocuments')
 $above = Split-Path $Repo -Parent
+# Tools fetched once when this computer has no Android SDK or Java.
+$tools = J $env:LOCALAPPDATA 'QsCrypt-tools'
+
+function Use-Tls12 {
+  [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+}
+
+# apksigner from Android build-tools, taken from Google's own SDK repository:
+# the newest stable build-tools 30-35 for Windows, checked against the
+# checksum the repository lists, unpacked under %LOCALAPPDATA%\QsCrypt-tools.
+function Get-BuildTools {
+  $have = @(Get-ChildItem -LiteralPath $tools -Filter apksigner.bat -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1)
+  if ($have.Count) { return $have[0].FullName }
+  Write-Host 'No Android SDK here: getting Android build-tools (apksigner) from Google, once (about 60 MB)...'
+  Use-Tls12
+  $base = 'https://dl.google.com/android/repository/'
+  $oldp = $ProgressPreference; $ProgressPreference = 'SilentlyContinue'
+  try {
+    [xml]$repo = (Invoke-WebRequest -Uri ($base + 'repository2-1.xml') -UseBasicParsing).Content
+    $best = $null; $bestV = $null
+    foreach ($p in $repo.SelectNodes("//*[local-name()='remotePackage'][starts-with(@path,'build-tools;')]")) {
+      $vs = $p.GetAttribute('path').Substring(12)
+      if ($vs -match '[^0-9.]') { continue }
+      $v = $null
+      if (-not [version]::TryParse($vs, [ref]$v)) { continue }
+      if ($v.Major -lt 30 -or $v.Major -gt 35) { continue }
+      foreach ($a in $p.SelectNodes("*[local-name()='archives']/*[local-name()='archive']")) {
+        $os = $a.SelectSingleNode("*[local-name()='host-os']")
+        if ($os -and $os.InnerText.Trim() -eq 'windows' -and ($null -eq $bestV -or $v -gt $bestV)) { $best = $a; $bestV = $v }
+      }
+    }
+    if (-not $best) { throw 'no build-tools for Windows in the Android repository' }
+    $url = $best.SelectSingleNode("*[local-name()='complete']/*[local-name()='url']").InnerText.Trim()
+    $sum = $best.SelectSingleNode("*[local-name()='complete']/*[local-name()='checksum']").InnerText.Trim().ToLowerInvariant()
+    if ($url -notmatch '^https?://') { $url = $base + $url }
+    Write-Host "  build-tools $bestV"
+    $zip = J $work 'build-tools.zip'
+    Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing
+    $alg = 'SHA1'
+    if ($sum.Length -eq 64) { $alg = 'SHA256' }
+    if ((Get-FileHash -Algorithm $alg -LiteralPath $zip).Hash.ToLowerInvariant() -ne $sum) { throw 'the build-tools download does not match its checksum' }
+    $dest = J $tools ('build-tools-' + $bestV)
+    if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Recurse -Force }
+    New-Item -ItemType Directory -Force -Path $dest | Out-Null
+    Expand-Archive -LiteralPath $zip -DestinationPath $dest
+  } finally {
+    $ProgressPreference = $oldp
+  }
+  $found = @(Get-ChildItem -LiteralPath $tools -Filter apksigner.bat -File -Recurse | Select-Object -First 1)
+  if (-not $found.Count) { throw 'apksigner.bat is not in the downloaded build-tools' }
+  return $found[0].FullName
+}
+
+# A Java runtime for apksigner: Eclipse Temurin 17 (JRE) from Adoptium's
+# API, checked against its SHA-256, unpacked under %LOCALAPPDATA%\QsCrypt-tools.
+function Get-Java {
+  $have = @(Get-ChildItem -LiteralPath $tools -Filter java.exe -File -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.Directory.Name -eq 'bin' } | Select-Object -First 1)
+  if ($have.Count) { return $have[0].Directory.Parent.FullName }
+  Write-Host 'No Java here: getting Eclipse Temurin 17 (Java runtime), once (about 45 MB)...'
+  Use-Tls12
+  $oldp = $ProgressPreference; $ProgressPreference = 'SilentlyContinue'
+  try {
+    $rel = @(Invoke-RestMethod -Uri 'https://api.adoptium.net/v3/assets/latest/17/hotspot?architecture=x64&image_type=jre&os=windows&vendor=eclipse' -UseBasicParsing)
+    $pkg = $rel | ForEach-Object { $_.binary.package } | Where-Object { $_ -and ([string]$_.name) -like '*.zip' } | Select-Object -First 1
+    if (-not $pkg) { throw 'no Java download for Windows was found' }
+    $zip = J $work 'java.zip'
+    Invoke-WebRequest -Uri ([string]$pkg.link) -OutFile $zip -UseBasicParsing
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant() -ne ([string]$pkg.checksum).Trim().ToLowerInvariant()) { throw 'the Java download does not match its checksum' }
+    $dest = J $tools 'java-17'
+    if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Recurse -Force }
+    New-Item -ItemType Directory -Force -Path $dest | Out-Null
+    Expand-Archive -LiteralPath $zip -DestinationPath $dest
+  } finally {
+    $ProgressPreference = $oldp
+  }
+  $java = @(Get-ChildItem -LiteralPath $tools -Filter java.exe -File -Recurse | Where-Object { $_.Directory.Name -eq 'bin' } | Select-Object -First 1)
+  if (-not $java.Count) { throw 'java.exe is not in the downloaded Java' }
+  return $java[0].Directory.Parent.FullName
+}
 
 $work = J ([IO.Path]::GetTempPath()) ('qscrypt-finish-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $work | Out-Null
@@ -83,7 +162,7 @@ try {
   $PepperName = 'QS_ACTIVATION_PEPPER.txt'
   if (-not $Signing) {
     $places = @($env:QS_SIGNING_DIR, (J $Repo 'signing'), (J $above 'signing'), $Repo, $above,
-                (J $desk 'signing'), $desk, (J $down 'signing'), $down, (J $docs 'signing'), $docs, $HOME) | Where-Object { $_ }
+                (J $desk 'signing'), (J $desk 'QsCrypt'), (J $desk 'QsCrypt\signing'), $desk, (J $down 'signing'), $down, (J $docs 'signing'), $docs, $HOME) | Where-Object { $_ }
     foreach ($p in $places) {
       if ([IO.File]::Exists((J $p $PepperName))) { $Signing = $p; break }
     }
@@ -126,14 +205,20 @@ try {
     }
     if ($apksigner) { break }
   }
-  if (-not $apksigner) { throw 'apksigner was not found. Install Android Studio (or the command-line tools with "build-tools"), or set ANDROID_HOME to the Android SDK folder.' }
+  if (-not $apksigner) {
+    try { $apksigner = Get-BuildTools } catch { throw "apksigner was not found and could not be downloaded ($($_.Exception.Message)). Install Android Studio, then run this again." }
+  }
   if (-not (Get-Command java -ErrorAction SilentlyContinue) -and -not $env:JAVA_HOME) {
     # Android Studio carries its own Java (jbr); apksigner finds it through JAVA_HOME.
     $jbr = @((J $env:ProgramFiles 'Android\Android Studio\jbr'), (J $env:LOCALAPPDATA 'Programs\Android Studio\jbr'), (J $env:ProgramFiles 'Android\Android Studio\jre')) |
       Where-Object { $_ -and [IO.File]::Exists((J $_ 'bin\java.exe')) } | Select-Object -First 1
-    if (-not $jbr) { throw 'Java was not found (apksigner needs it). Install JDK 17, or set JAVA_HOME.' }
+    if ($jbr) {
+      Write-Host "Java: $jbr (Android Studio)"
+    } else {
+      try { $jbr = Get-Java } catch { throw "Java was not found and could not be downloaded ($($_.Exception.Message)). Install JDK 17, then run this again." }
+      Write-Host "Java: $jbr"
+    }
     $env:JAVA_HOME = $jbr
-    Write-Host "Java: $jbr (Android Studio)"
   }
   Write-Host "apksigner: $apksigner"
 
