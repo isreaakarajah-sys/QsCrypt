@@ -29,8 +29,19 @@ object Activation {
     fun isActive(context: Context): Boolean =
         Prefs.activated && FONTS.all { File(fontsDir(context), it).length() > 0 }
 
-    /** Letters and digits only, upper case: "k7mp-q4xr" and "K7MPQ4XR" are the same. */
-    fun normalize(password: String): String = password.filter { it.isLetterOrDigit() }.uppercase()
+    /**
+     * Letters and digits only, upper case, digits in English: "k7mp-q4xr",
+     * "K7MPQ4XR" and the same typed with ٧ and ٤ on an Arabic keyboard are one code.
+     */
+    fun normalize(password: String): String =
+        password.map { englishDigit(it) }.filter { it.isLetterOrDigit() }.joinToString("").uppercase()
+
+    /** ٠-٩ (Arabic keyboards) and ۰-۹ (Persian) as 0-9: the code is written in English digits. */
+    private fun englishDigit(c: Char): Char = when (c) {
+        in '٠'..'٩' -> '0' + (c - '٠')
+        in '۰'..'۹' -> '0' + (c - '۰')
+        else -> c
+    }
 
     /** Returns true and installs the fonts if the password is right. Slow (Argon2id): call off the main thread. */
     fun activate(context: Context, password: String): Boolean {

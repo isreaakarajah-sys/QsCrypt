@@ -51,6 +51,7 @@ $work = J ([IO.Path]::GetTempPath()) ('qscrypt-finish-' + [Guid]::NewGuid().ToSt
 New-Item -ItemType Directory -Path $work | Out-Null
 try {
   Step 'Finding the APKs'
+  $autoFound = $false
   if (-not $Apk) {
     $cand = @()
     if (Test-Path -LiteralPath $down) {
@@ -58,6 +59,7 @@ try {
     }
     if (-not $cand.Count) { throw "No QsCrypt-apk.zip in $down. Download it from the GitHub build page (Artifacts), or run: android\finish-apk.bat -Apk <file>" }
     $Apk = $cand[0].FullName
+    $autoFound = $true
   }
   if (-not (Test-Path -LiteralPath $Apk)) { throw "Not found: $Apk" }
   $inputs = @()
@@ -68,6 +70,11 @@ try {
     $inputs = @(Get-ChildItem -LiteralPath (J $work 'in') -Filter *.apk -File -Recurse)
   } else {
     $inputs = @(Get-Item -LiteralPath $Apk)
+    # Downloaded one by one from the Releases page: the other APKs of that version too.
+    if ($autoFound -and $inputs[0].Name -match '^(QsCrypt-\d+\.\d+\.\d+)-') {
+      $same = '^' + [regex]::Escape($Matches[1]) + '-[A-Za-z0-9-]+\.apk$'
+      $inputs = @(Get-ChildItem -LiteralPath $inputs[0].DirectoryName -File | Where-Object { $_.Name -match $same } | Sort-Object Name)
+    }
   }
   if (-not $inputs.Count) { throw "No .apk in $Apk" }
   $inputs | ForEach-Object { Write-Host "  $($_.Name)" }
@@ -120,7 +127,14 @@ try {
     if ($apksigner) { break }
   }
   if (-not $apksigner) { throw 'apksigner was not found. Install Android Studio (or the command-line tools with "build-tools"), or set ANDROID_HOME to the Android SDK folder.' }
-  if (-not (Get-Command java -ErrorAction SilentlyContinue) -and -not $env:JAVA_HOME) { throw 'Java was not found (apksigner needs it). Install JDK 17, or set JAVA_HOME.' }
+  if (-not (Get-Command java -ErrorAction SilentlyContinue) -and -not $env:JAVA_HOME) {
+    # Android Studio carries its own Java (jbr); apksigner finds it through JAVA_HOME.
+    $jbr = @((J $env:ProgramFiles 'Android\Android Studio\jbr'), (J $env:LOCALAPPDATA 'Programs\Android Studio\jbr'), (J $env:ProgramFiles 'Android\Android Studio\jre')) |
+      Where-Object { $_ -and [IO.File]::Exists((J $_ 'bin\java.exe')) } | Select-Object -First 1
+    if (-not $jbr) { throw 'Java was not found (apksigner needs it). Install JDK 17, or set JAVA_HOME.' }
+    $env:JAVA_HOME = $jbr
+    Write-Host "Java: $jbr (Android Studio)"
+  }
   Write-Host "apksigner: $apksigner"
 
   Step 'Building the pepper tool (Rust)'

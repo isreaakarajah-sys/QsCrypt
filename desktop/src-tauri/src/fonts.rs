@@ -43,9 +43,19 @@ fn parse(data: &[u8]) -> Option<HashMap<String, Vec<u8>>> {
     FONTS.iter().all(|f| out.contains_key(*f)).then_some(out)
 }
 
-/// Letters and digits only, upper case: "k7mp-q4xr" and "K7MPQ4XR" are the same code.
+/// Letters and digits only, upper case, digits in English: "k7mp-q4xr", "K7MPQ4XR"
+/// and the same typed with ٧ and ٤ on an Arabic keyboard are one code (as on Android).
 fn normalize(code: &str) -> String {
-    code.chars().filter(|c| c.is_alphanumeric()).flat_map(|c| c.to_uppercase()).collect()
+    code.chars().map(english_digit).filter(|c| c.is_alphanumeric()).flat_map(|c| c.to_uppercase()).collect()
+}
+
+/// ٠-٩ (Arabic keyboards) and ۰-۹ (Persian) as 0-9: the code is written in English digits.
+fn english_digit(c: char) -> char {
+    match c {
+        '\u{0660}'..='\u{0669}' => char::from(b'0' + (c as u32 - 0x0660) as u8),
+        '\u{06F0}'..='\u{06F9}' => char::from(b'0' + (c as u32 - 0x06F0) as u8),
+        c => c,
+    }
 }
 
 /// At start: the fonts opened earlier on this Windows account, if any.

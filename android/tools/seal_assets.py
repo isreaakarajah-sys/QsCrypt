@@ -14,7 +14,8 @@ Format (decrypted by qscrypt_core::qsc::open_asset):
     | XChaCha20-Poly1305(Argon2id(password), header as associated data)
 Plaintext bundle: "QSFONTS1" | u32 count | { u16 name length | name | u32 size | bytes }*
 
-The password is normalized like the app does: letters and digits only, upper case.
+The password is normalized like the app does: letters and digits only, upper case,
+Arabic or Persian digits read as English ones.
 The key is Argon2id(password + pepper): the pepper (32 bytes, hex in the file)
 is kept with the signing key, never in the repository, and written into the
 release library by pepper.py.
@@ -33,8 +34,12 @@ PASSES = 4
 LANES = 1
 
 
+# Arabic (٠-٩) and Persian (۰-۹) digits as English ones, as the apps read the code.
+_ENGLISH_DIGITS = {**{0x0660 + i: str(i) for i in range(10)}, **{0x06F0 + i: str(i) for i in range(10)}}
+
+
 def normalize(password: str) -> bytes:
-    return "".join(c for c in password if c.isalnum()).upper().encode()
+    return "".join(c for c in password.translate(_ENGLISH_DIGITS) if c.isalnum()).upper().encode()
 
 
 def _rotl(v, c):
