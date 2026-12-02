@@ -138,7 +138,7 @@ fn register(dir: &Path, version: &str, bytes: u64, files: &[&str]) -> Result<(),
     let un = dir.join(UNINSTALLER);
     let ok = sys::set_string(&k, Some("DisplayName"), "QsCrypt")
         && sys::set_string(&k, Some("DisplayVersion"), version)
-        && sys::set_string(&k, Some("Publisher"), "QsCrypt")
+        && sys::set_string(&k, Some("Publisher"), "SaJedApps")
         && sys::set_string(&k, Some("Comments"), "حاويات وملفات مشفّرة، بلا إنترنت")
         && sys::set_string(&k, Some("DisplayIcon"), &format!("{},0", exe.display()))
         && sys::set_string(&k, Some("InstallLocation"), &dir.display().to_string())
