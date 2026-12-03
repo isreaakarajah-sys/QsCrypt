@@ -107,7 +107,7 @@ export const Contacts = {
         { label: 'اعرض بطاقتي (يصوّرها صديقك)', icon: 'qr', action: () => C.go('Card', { kind: 'friend' }) },
         { label: 'اكتب رقم بطاقة صديق…', icon: 'key', action: () => typeCard('friend') },
         { sep: true },
-        { label: 'من ملف بطاقة (.qsid)…', icon: 'file', action: fromFile },
+        { label: 'من ملف بطاقة (\u2066.qsid\u2069)…', icon: 'file', action: fromFile },
         { label: 'من صورة QR…', icon: 'image', action: fromImage },
         { label: 'بكاميرا الحاسوب', icon: 'camera', action: fromCamera },
         { label: 'لصق نص البطاقة…', icon: 'paste', action: fromText },
@@ -131,7 +131,7 @@ export const Contacts = {
     <div class="card click" style="display:flex;gap:12px;align-items:center;margin-top:10px" @click="C.go('Identity', {title: 'هويتي'})">
       <div class="tile"><i class="ic i-key"></i></div>
       <div style="flex:1;min-width:0"><div class="t-item-l">{{ me ? (me.name || 'هويتي') + ' · هويتي وملف بطاقتي' : 'هويتي وملف بطاقتي' }}</div>
-        <div class="t-small">{{ loading ? '…' : me ? 'ملف بطاقتك (.qsid) لفلاشة أو بلوتوث · رقم الأمان ' + (S.prefs.linked ? S.prefs.linked.safety : me.safety).slice(0, 11) + '…' : 'أنشئ هويتك ليشفّر لك الآخرون بملف بطاقتك' }}</div></div>
+        <div class="t-small">{{ loading ? '…' : me ? 'ملف بطاقتك (\u2066.qsid\u2069) لفلاشة أو بلوتوث · رقم الأمان ' + (S.prefs.linked ? S.prefs.linked.safety : me.safety).slice(0, 11) + '…' : 'أنشئ هويتك ليشفّر لك الآخرون بملف بطاقتك' }}</div></div>
       <i class="ic s16 i-chev chev"></i>
     </div>
     <div class="section"><span class="t">أصدقائي</span><span class="n">{{ list.length }}</span></div>
@@ -204,14 +204,14 @@ export const Identity = {
     </div>
     <div v-else class="grid2" style="gap:18px;align-items:start;margin-top:12px">
       <div class="card" style="text-align:center"><qr-img :text="card" :size="220" alt="بطاقة هويتي"></qr-img>
-        <div class="t-item-l" style="margin-top:10px">{{ linked ? linked.name : me.name }}</div><div class="t-small">{{ linked ? 'بطاقة مشتركة للهاتف والحاسوب: من يشفّر لك بها يفتح ملفه أي جهاز منهما' : 'رمز كبير: اضغطه لملء الشاشة. الأسهل: احفظ ملف البطاقة (.qsid) على فلاشة أو أرسله بالبلوتوث' }}</div></div>
+        <div class="t-item-l" style="margin-top:10px">{{ linked ? linked.name : me.name }}</div><div class="t-small">{{ linked ? 'بطاقة مشتركة للهاتف والحاسوب: من يشفّر لك بها يفتح ملفه أي جهاز منهما' : 'رمز كبير: اضغطه لملء الشاشة. الأسهل: احفظ ملف البطاقة (\u2066.qsid\u2069) على فلاشة أو أرسله بالبلوتوث' }}</div></div>
       <div>
         <label class="lbl">رقم الأمان</label>
         <div class="card"><div class="safety ltr">{{ linked ? linked.safety : me.safety }}</div></div>
         <div v-if="linked" class="note mint" style="margin-top:10px"><i class="ic i-link"></i><span>مربوط مع «{{ linked.other ? linked.other.name : 'الهاتف' }}». أرسل هذه البطاقة الجديدة لجهات اتصالك ليشفّروا للجهازين معاً.</span></div>
         <div class="rows" style="margin-top:12px">
           <set-row icon="image" title="حفظ صورة البطاقة (PNG)" click @click="saveQr"></set-row>
-          <set-row icon="file" title="حفظ ملف البطاقة (.qsid)" sub="على فلاشة، أو لإرساله بالبلوتوث أو أي تطبيق" click @click="saveCard"></set-row>
+          <set-row icon="file" title="حفظ ملف البطاقة (\u2066.qsid\u2069)" sub="على فلاشة، أو لإرساله بالبلوتوث أو أي تطبيق" click @click="saveCard"></set-row>
           <set-row icon="copy" title="نسخ نص البطاقة" click @click="C.copyText(card)"></set-row>
           <set-row icon="edit" title="تغيير الاسم" click @click="rename"></set-row>
           <set-row icon="trash" title="حذف هويتي من هذا الحاسوب" danger click @click="remove"></set-row>

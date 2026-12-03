@@ -407,7 +407,7 @@ fun ContactsScreen() {
                         adding = false
                         showCard = true
                     }
-                    CardOption(R.drawable.ic_file, "افتح ملف بطاقته", "وصلك بالبلوتوث أو على فلاشة أو برسالة (.qsid)") {
+                    CardOption(R.drawable.ic_file, "افتح ملف بطاقته", "وصلك بالبلوتوث أو على فلاشة أو برسالة (\u2066.qsid\u2069)") {
                         adding = false
                         AppState.pickerOpen = true
                         file.launch(arrayOf("*/*"))
