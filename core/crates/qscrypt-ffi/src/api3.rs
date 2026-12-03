@@ -15,6 +15,7 @@ use qscrypt_core::fs::{self, CheckReport, FileSystem};
 use qscrypt_core::identity::PublicIdentity;
 use qscrypt_core::link;
 use qscrypt_core::json::{array, escape, Obj};
+use qscrypt_core::card::{self, Card, Kind};
 use qscrypt_core::pair;
 use qscrypt_core::qsc::{Meta, Params};
 use qscrypt_core::qsc2::{self, Options, Policy, Verdict};
@@ -63,6 +64,10 @@ pub fn call(method: &str, c: &Call, progress: &mut dyn FnMut(u64, u64) -> bool) 
         "pair.offer" => pair_offer(c),
         "pair.accept" => pair_accept(c),
         "pair.check" => pair_check(c),
+        "card.new" => card_new(c),
+        "card.read" => card_read(c),
+        "card.reply" => card_reply(c),
+        "card.check" => card_check(c),
         _ => return None,
     })
 }
@@ -73,6 +78,7 @@ pub fn call_bytes(method: &str, c: &Call) -> Option<Vec<u8>> {
         "backup.seal" => backup_seal(c).ok(),
         "backup.open" => backup_open(c).ok(),
         "pair.key" => pair_key(c).ok(),
+        "card.key" => card_key(c).ok(),
         _ => None,
     }
 }
@@ -1063,6 +1069,90 @@ fn pair_key(c: &Call) -> Result<Vec<u8>> {
     Ok(offer.key(backend(), &code)?.to_vec())
 }
 
+// ------------------------------------------------------------ cards: friends and my own devices
+
+fn digits_str(d: &[u8]) -> String {
+    d.iter().map(|x| char::from(b'0' + x)).collect()
+}
+
+fn card_json(c: &Card) -> Obj {
+    Obj::new()
+        .bool("ok", true)
+        .str("kind", c.kind.name())
+        .str("text", &c.text())
+        .str("number", &digits_str(&c.number))
+        .str("display", &c.display())
+        .str("name", &c.name)
+}
+
+/// The card this device shows (see qscrypt_core::card): `kind` is friend or
+/// link; the QR code text, and the twelve digits for a device without a camera.
+fn card_new(c: &Call) -> Result<String> {
+    let kind = Kind::from_name(c.args.get("kind").str_or("")).ok_or_else(|| Error::invalid("kind is friend or link"))?;
+    Ok(card_json(&Card::new(backend(), kind, c.args.get("name").str_or(""))?).end())
+}
+
+/// Reads a card's QR code, or its typed digits. With `kind`, a card of the
+/// other kind is refused with code `wrong_kind` (and the kind it is).
+fn card_read(c: &Call) -> Result<String> {
+    let text = c.args.get("text").str_or("");
+    let found = match Card::read(text) {
+        Ok(found) => found,
+        Err(_) => {
+            let code = if text.contains(card::PREFIX) {
+                "damaged"
+            } else if card::digits_of(text).is_some() {
+                "bad_digit"
+            } else if text.chars().any(|ch| ch.is_numeric()) && !text.chars().any(|ch| ch.is_alphabetic()) {
+                "bad_length"
+            } else {
+                "not_a_card"
+            };
+            return Ok(Obj::new().bool("ok", false).str("code", code).str("message", "this is not a QsCrypt card").end());
+        }
+    };
+    if let Some(want) = Kind::from_name(c.args.get("kind").str_or("")) {
+        if want != found.kind {
+            return Ok(Obj::new().bool("ok", false).str("code", "wrong_kind").str("kind", found.kind.name()).str("message", "a card of the other kind").end());
+        }
+    }
+    Ok(card_json(&found).end())
+}
+
+/// The card a call names: `kind` and `number` (its twelve digits).
+fn card_of(c: &Call) -> Result<Card> {
+    let kind = Kind::from_name(c.args.get("kind").str_or("")).ok_or_else(|| Error::invalid("kind is friend or link"))?;
+    let number = card::digits_of(c.args.get("number").str_or("")).ok_or_else(|| Error::invalid("a card number has twelve digits"))?;
+    let found = Card::from_number(number)?;
+    if found.kind != kind {
+        return Err(Error::invalid("a card of the other kind"));
+    }
+    Ok(found)
+}
+
+/// On the device that read a card: the twelve digits to type on the other one.
+fn card_reply(c: &Call) -> Result<String> {
+    let found = card_of(c)?;
+    let r = found.reply(backend())?;
+    Ok(Obj::new().bool("ok", true).str("reply", &digits_str(&r)).str("display", &card::display(&r)).end())
+}
+
+/// On the device that showed the card: whether the typed reply is right (fast).
+fn card_check(c: &Call) -> Result<String> {
+    let found = card_of(c)?;
+    Ok(match found.read_reply(c.args.get("reply").str_or("")) {
+        Some(r) => Obj::new().bool("ok", true).str("reply", &digits_str(&r)).end(),
+        None => Obj::new().bool("ok", false).str("code", "bad_reply").str("message", "a digit of the reply is wrong").end(),
+    })
+}
+
+/// The key both devices share (Argon2id with 128 MiB: slow on purpose).
+fn card_key(c: &Call) -> Result<Vec<u8>> {
+    let found = card_of(c)?;
+    let r = found.read_reply(c.args.get("reply").str_or("")).ok_or_else(|| Error::invalid("a digit of the reply is wrong"))?;
+    Ok(found.key(backend(), &r)?.to_vec())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1324,6 +1414,54 @@ mod tests {
         let long = Secret::from_slice(&vec![b'x'; 3000]);
         let r = api2::call("msg.seal", "{\"text\":0,\"password\":1}", &[long, pw], &[], &mut |_, _| true);
         assert!(r.contains("too_long"), "{r}");
+    }
+
+    #[test]
+    fn adding_a_friend_or_a_device_with_a_card() {
+        for kind in ["friend", "link"] {
+            // The PC shows its card.
+            let r = api2::call("card.new", &format!("{{\"kind\":\"{kind}\",\"name\":\"حاسوب ساجد\"}}"), &[], &[], &mut |_, _| true);
+            assert!(r.contains("\"ok\":true"), "{r}");
+            let text = field(&r, "text").to_string();
+            let number = field(&r, "number").to_string();
+            let shown = field(&r, "display").to_string();
+            assert!(text.starts_with(card::PREFIX) && text.len() < 90, "{text}");
+            assert_eq!((number.len(), shown.len()), (12, 14));
+            // The phone scans it (or types the digits, in Arabic digits).
+            let r = api2::call("card.read", &format!("{{\"text\":{},\"kind\":\"{kind}\"}}", escape(&text)), &[], &[], &mut |_, _| true);
+            assert!(r.contains("\"name\":\"حاسوب ساجد\"") && r.contains(&number), "{r}");
+            let arabic: String = shown.chars().map(|ch| if ch.is_ascii_digit() { char::from_u32(0x0660 + (ch as u32 - 48)).unwrap() } else { ch }).collect();
+            let r = api2::call("card.read", &format!("{{\"text\":{}}}", escape(&arabic)), &[], &[], &mut |_, _| true);
+            assert!(r.contains(&format!("\"kind\":\"{kind}\"")) && r.contains(&number), "{r}");
+            // A card of the other kind is named, not taken.
+            let other = if kind == "friend" { "link" } else { "friend" };
+            let r = api2::call("card.read", &format!("{{\"text\":{},\"kind\":\"{other}\"}}", escape(&text)), &[], &[], &mut |_, _| true);
+            assert!(r.contains("wrong_kind") && r.contains(&format!("\"kind\":\"{kind}\"")), "{r}");
+            let r = api2::call("card.read", "{\"text\":\"1234 5678\"}", &[], &[], &mut |_, _| true);
+            assert!(r.contains("bad_length"), "{r}");
+            // Its reply, typed on the PC.
+            let args = format!("{{\"kind\":\"{kind}\",\"number\":\"{number}\"}}");
+            let r = api2::call("card.reply", &args, &[], &[], &mut |_, _| true);
+            let reply = field(&r, "display").to_string();
+            assert_eq!(reply.len(), 14, "{r}");
+            let with = |typed: &str| format!("{{\"kind\":\"{kind}\",\"number\":\"{number}\",\"reply\":{}}}", escape(typed));
+            assert!(api2::call("card.check", &with(&reply), &[], &[], &mut |_, _| true).contains("\"ok\":true"));
+            let mut wrong = reply.clone().into_bytes();
+            wrong[0] = if wrong[0] == b'9' { b'0' } else { wrong[0] + 1 };
+            let wrong = String::from_utf8(wrong).unwrap();
+            assert!(api2::call("card.check", &with(&wrong), &[], &[], &mut |_, _| true).contains("bad_reply"));
+            assert!(api2::call_bytes("card.key", &with(&wrong), &[], &[]).is_none());
+            let on_phone = api2::call_bytes("card.key", &with(&reply), &[], &[]).unwrap();
+            let on_pc = api2::call_bytes("card.key", &with(&reply.replace(' ', "-")), &[], &[]).unwrap();
+            assert_eq!(on_phone.len(), 32);
+            assert_eq!(on_phone, on_pc);
+            // What one seals with that key, the other opens.
+            let msg = Secret::from_slice("من الجوال".as_bytes());
+            let r = api2::call("msg.seal", "{\"text\":0,\"shared\":[1]}", &[msg, Secret::from_slice(&on_phone)], &[], &mut |_, _| true);
+            let sealed = field(&r, "text").to_string();
+            let r = api2::call("msg.open", &format!("{{\"text\":{},\"unlock\":\"identity\",\"shared\":[0]}}", escape(&sealed)), &[Secret::from_slice(&on_pc)], &[], &mut |_, _| true);
+            assert!(r.contains("\"ok\":true"), "{r}");
+        }
     }
 
     #[test]

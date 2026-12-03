@@ -10,6 +10,7 @@
 //! The production backend lives in the `qscrypt-crypto` crate.
 
 pub mod bde;
+pub mod card;
 pub mod crypto;
 pub mod disguise;
 pub mod disk;
