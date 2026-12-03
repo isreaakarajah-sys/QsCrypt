@@ -23,6 +23,9 @@ object PairKeys {
     /** Every shared key of this profile's contacts, as fresh copies (an engine call wipes its blobs). */
     fun all(): List<ByteArray> = Prefs.contacts().mapNotNull { open(it.pair) }
 
+    /** The keys shared with my own linked devices only. */
+    fun mine(): List<ByteArray> = Prefs.contacts().filter { it.mine }.mapNotNull { open(it.pair) }
+
     /** A contact id for a device added with a short code (it has no card to take one from). */
     fun newFingerprint(): String = "pair:" + (QsCore.randomBytes(16) ?: ByteArray(16) { (System.nanoTime() shr it).toByte() }).joinToString("") { "%02x".format(it) }
 }
@@ -46,10 +49,21 @@ fun Call.recipients(contacts: List<Contact>): Call = apply {
     if (shared.length() > 0) put("shared", shared)
 }
 
-/** Adds the shared key of every contact among `contacts` that was added on this device with a short code. */
-fun Call.pairedOf(contacts: List<Contact>): Call = apply {
+/** My own devices linked with a card: what I encrypt for myself, they open too. */
+fun myDevices(): List<Contact> = Prefs.contacts().filter { it.mine }
+
+/** Friends only (my linked devices are listed apart, and come along with "me"). */
+fun friends(): List<Contact> = Prefs.contacts().filter { !it.mine }
+
+/**
+ * Adds the shared key of every contact among `contacts` that was added on
+ * this device with a short code, and with `andMine` the keys of my linked
+ * devices (so what I encrypt for myself opens on them too).
+ */
+fun Call.pairedOf(contacts: List<Contact>, andMine: Boolean = false): Call = apply {
     val shared = JSONArray()
-    for (c in contacts) {
+    val all = if (andMine) (contacts + myDevices()).distinctBy { it.fingerprint } else contacts
+    for (c in all) {
         if (!c.pairOnly) continue
         val key = PairKeys.open(c.pair)
         if (key != null) shared.put(blobIndex(key)) else Diag.warn("pair", "no key for a paired contact")

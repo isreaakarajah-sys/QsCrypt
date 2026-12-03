@@ -136,6 +136,7 @@ fun QscEncryptScreen() {
         val wantRecovery = protection.recovery
         val cards = recipientCards(context, protection)
         val chosen = protection.recipients.toList()
+        val includeMine = protection.includeMe && chosen.isNotEmpty()
         val policy = protection.policy()
         val summary = protection.summary()
         var key = ""
@@ -174,7 +175,7 @@ fun QscEncryptScreen() {
                     }
                     val call = Call("qsc.encrypt").put("size", f.size).put("name", f.name)
                         .put("mtime", System.currentTimeMillis() / 1000).put("now", System.currentTimeMillis() / 1000)
-                        .put("policy", policy).put("recipients", cards).pairedOf(chosen)
+                        .put("policy", policy).put("recipients", cards).pairedOf(chosen, andMine = includeMine)
                         .blob("password", if (pw.isNotEmpty()) pw.copyOf() else null)
                         .blob("recoveryKey", if (key.isNotEmpty()) key.toByteArray() else null)
                     if (duress != null) call.blob("duress", duress.copyOf())

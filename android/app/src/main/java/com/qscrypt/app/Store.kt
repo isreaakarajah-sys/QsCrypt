@@ -57,6 +57,8 @@ data class Contact(
     val signKeys: List<String> = emptyList(),
     /** The key shared with this contact through a short code, wrapped by the device key. */
     val pair: String = "",
+    /** One of my own devices, linked with a card: what I encrypt, it opens too. */
+    val mine: Boolean = false,
 ) {
     /** Added here with a short code from the friend's phone: reached through the shared key only. */
     val pairOnly: Boolean get() = card.isEmpty()
@@ -64,7 +66,7 @@ data class Contact(
     fun toJson(): JSONObject = JSONObject()
         .put("name", name).put("card", card).put("safety", safety).put("fingerprint", fingerprint)
         .put("signKey", signKey).put("verified", verified).put("added", added)
-        .put("signKeys", JSONArray(signKeys)).put("pair", pair)
+        .put("signKeys", JSONArray(signKeys)).put("pair", pair).put("mine", mine)
 
     /** Whether a file signed with this key (hex) comes from this contact. */
     fun signs(key: String): Boolean = key.isNotEmpty() && (signKey.equals(key, ignoreCase = true) || signKeys.any { it.equals(key, ignoreCase = true) })
@@ -80,6 +82,7 @@ data class Contact(
             added = j.optLong("added"),
             signKeys = j.optJSONArray("signKeys")?.let { a -> (0 until a.length()).map { a.optString(it) } } ?: emptyList(),
             pair = j.optString("pair"),
+            mine = j.optBoolean("mine"),
         )
     }
 }

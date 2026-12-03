@@ -253,7 +253,8 @@ private fun ActionChoice(destroy: Boolean, onChange: (Boolean) -> Unit) {
 /** QsCrypt options: who can open it, and policies. `container` hides file-only ones. */
 @Composable
 fun ProtectionEditor(p: Protection, container: Boolean, hasIdentity: Boolean, hasPassword: Boolean) {
-    val contacts = remember { Prefs.contacts() }
+    val contacts = remember { com.qscrypt.app.friends() }
+    val mineCount = remember { com.qscrypt.app.myDevices().size }
     var pickContacts by remember { mutableStateOf(false) }
     Text("من يستطيع الفتح", style = T.label)
     Gap(8.dp)
@@ -275,8 +276,8 @@ fun ProtectionEditor(p: Protection, container: Boolean, hasIdentity: Boolean, ha
             QsIcon(R.drawable.ic_chev, Qs.muted, 18.dp)
         }
     }
-    if (p.recipients.isNotEmpty() && hasIdentity) {
-        OptionRow(R.drawable.ic_shield, "أنا أيضاً", "أستطيع فتحه بهاتفي") { QsSwitch(p.includeMe) { p.includeMe = it } }
+    if (p.recipients.isNotEmpty() && (hasIdentity || mineCount > 0)) {
+        OptionRow(R.drawable.ic_shield, "أنا أيضاً", if (mineCount > 0) "أفتحه بهاتفي وبأجهزتي المربوطة" else "أستطيع فتحه بهاتفي") { QsSwitch(p.includeMe) { p.includeMe = it } }
     }
     Gap(18.dp)
     Text("مزايا الحماية", style = T.label)

@@ -89,14 +89,6 @@ fun forgetCameraPhoto(context: Context) {
     File(File(context.cacheDir, "camera"), "qr.jpg").delete()
 }
 
-private fun shareCard(context: Context, me: JSONObject) {
-    val card = Linked.myCard(context) ?: me.optString("card")
-    val text = "هويتي على QsCrypt (${me.optString("name")}):\n$card"
-    val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
-    AppState.pickerOpen = true
-    context.startActivity(Intent.createChooser(send, "مشاركة هويتي"))
-}
-
 /** Every device's signing key of a card the engine read (several for a linked identity). */
 private fun signKeysOf(j: JSONObject): List<String> = j.optJSONArray("signKeys")?.let { a -> (0 until a.length()).map { a.optString(it) } } ?: emptyList()
 
@@ -116,11 +108,13 @@ fun ContactsScreen() {
     var creating by rememberSaveable { mutableStateOf(false) }
     var renamingMe by rememberSaveable { mutableStateOf(false) }
     var deletingMe by rememberSaveable { mutableStateOf(false) }
-    var showQr by rememberSaveable { mutableStateOf(false) }
     var adding by rememberSaveable { mutableStateOf(false) }
     var scanning by rememberSaveable { mutableStateOf(false) }
     var pasting by rememberSaveable { mutableStateOf(false) }
-    var offering by rememberSaveable { mutableStateOf(false) }
+    var showCard by rememberSaveable { mutableStateOf(false) }
+    var typing by rememberSaveable { mutableStateOf(false) }
+    // A card read from another device (its number feeds the key): kept in memory only.
+    var gotCard by remember { mutableStateOf<JSONObject?>(null) }
     var pendingJson by rememberSaveable { mutableStateOf<String?>(null) }
     var detailFp by rememberSaveable { mutableStateOf<String?>(null) }
     var renamingFp by rememberSaveable { mutableStateOf<String?>(null) }
@@ -129,6 +123,7 @@ fun ContactsScreen() {
     var busy by remember { mutableStateOf<String?>(null) }
     var paired by remember { mutableStateOf<Paired?>(null) }
     val pending = pendingJson?.let { runCatching { JSONObject(it) }.getOrNull() }
+    val friendsList = contacts.filter { !it.mine }
     val detail = contacts.firstOrNull { it.fingerprint == detailFp }
     val renaming = contacts.firstOrNull { it.fingerprint == renamingFp }
     val deleting = contacts.firstOrNull { it.fingerprint == deletingFp }
@@ -172,13 +167,18 @@ fun ContactsScreen() {
     }
 
     fun consider(text: String?) {
+        if (text != null && text.contains("QSC1:")) {
+            val (card, why) = readCard(text.substring(text.indexOf("QSC1:")))
+            if (card != null) gotCard = card else message = why
+            return
+        }
         if (text != null && text.contains(PAIR_PREFIX)) {
             acceptPairing(text)
             return
         }
         val card = findCard(text)
         if (card == null) {
-            message = "لم يُعثر على رمز هوية QsCrypt. تأكد أن الصورة واضحة ورمز QR كامل فيها، أو الصق نص الهوية كما وصلك."
+            message = "لم يُعثر على بطاقة QsCrypt. تأكد أن الصورة واضحة ورمز QR كامل فيها، أو الصق نص البطاقة كما وصلك."
             return
         }
         val r = Call("id.parseCard").put("card", card).run()
@@ -227,6 +227,18 @@ fun ContactsScreen() {
         }
     }
 
+    // My card as a file in a folder of my choice: a flash drive (OTG), Downloads…
+    val saveCardFile = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        uri ?: return@rememberLauncherForActivityResult
+        val card = myCardText(context) ?: return@rememberLauncherForActivityResult
+        scope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                runCatching { context.contentResolver.openOutputStream(uri, "wt")?.use { it.write((card + "\n").toByteArray(Charsets.UTF_8)) } != null }.getOrDefault(false)
+            }
+            Toast.makeText(context, if (ok) "حُفظ ملف بطاقتك" else "تعذّر الحفظ", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     // The phone's own camera app: when the camera permission is refused here.
     fun systemCamera() {
         AppState.pickerOpen = true
@@ -258,14 +270,24 @@ fun ContactsScreen() {
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         val linked = remember { Linked.group(context) }
-                        Text("ربط الحاسوب", style = T.item)
-                        Text(if (linked != null) "مربوط مع «${linked.optString("other").ifEmpty { "الحاسوب" }}»" else "هوية واحدة على الهاتف والحاسوب، وجهات اتصال مشتركة", style = T.small)
+                        val mine = contacts.filter { it.mine }
+                        Text("ربط أجهزتي", style = T.item)
+                        Text(
+                            when {
+                                mine.isNotEmpty() -> "مربوط مع " + mine.joinToString("، ") { "«${it.name}»" }
+                                linked != null -> "مربوط مع «${linked.optString("other").ifEmpty { "الحاسوب" }}»"
+                                else -> "الهاتف والحاسوب كجهاز واحد: صوّر بطاقة الحاسوب واكتب رقماً"
+                            },
+                            style = T.small,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                     QsIcon(R.drawable.ic_chev, Qs.muted, 18.dp)
                 }
             }
             Gap(20.dp)
-            SectionLabel("هويتي")
+            SectionLabel("بطاقتي")
             Gap(8.dp)
             val my = me
             if (my == null) {
@@ -275,12 +297,14 @@ fun ContactsScreen() {
                             Tile(R.drawable.ic_key, Qs.brass, size = 46.dp, radius = 15.dp)
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
-                                Text("أنشئ هويتك", style = T.itemLarge)
-                                Text("مفتاحان (X25519 وML-KEM-768) وتوقيع Ed25519، تُحفظ مشفّرة بعتاد الهاتف", style = T.small)
+                                Text("أنشئ بطاقتك", style = T.itemLarge)
+                                Text("اسمك ومفاتيحك (X25519 وML-KEM-768 وتوقيع Ed25519)، تُحفظ مشفّرة بعتاد الهاتف", style = T.small)
                             }
                         }
                         Gap(12.dp)
-                        PrimaryButton("إنشاء هويتي", icon = R.drawable.ic_plus) { creating = true }
+                        PrimaryButton("إنشاء بطاقتي", icon = R.drawable.ic_plus) { creating = true }
+                        Gap(8.dp)
+                        SecondaryButton("اعرض بطاقة لإضافتي الآن", icon = R.drawable.ic_image) { showCard = true }
                     }
                 }
             } else {
@@ -296,10 +320,19 @@ fun ContactsScreen() {
                             IconBtn(R.drawable.ic_edit, "تغيير الاسم", tint = Qs.muted) { renamingMe = true }
                         }
                         Gap(12.dp)
+                        PrimaryButton("اعرض بطاقتي", icon = R.drawable.ic_image) { showCard = true }
+                        Gap(8.dp)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            SecondaryButton("رمز QR", modifier = Modifier.weight(1f), icon = R.drawable.ic_image) { showQr = true }
-                            SecondaryButton("مشاركة", modifier = Modifier.weight(1f), icon = R.drawable.ic_share) { shareCard(context, my) }
+                            SecondaryButton("أرسل ملفها", modifier = Modifier.weight(1f), icon = R.drawable.ic_share) {
+                                if (!shareCardFile(context)) message = "تعذّر تجهيز ملف بطاقتك."
+                            }
+                            SecondaryButton("احفظ ملفها", modifier = Modifier.weight(1f), icon = R.drawable.ic_download) {
+                                AppState.pickerOpen = true
+                                saveCardFile.launch(cardFileName(my.optString("name")))
+                            }
                         }
+                        Gap(6.dp)
+                        Text("الملف يُرسل بالبلوتوث أو أي تطبيق، أو يُحفظ على فلاشة: من يفتحه بـ QsCrypt يضيفك.", style = T.small)
                         Text(
                             "حذف هويتي من هذا الهاتف",
                             style = T.small.copy(color = Qs.coral),
@@ -309,14 +342,14 @@ fun ContactsScreen() {
                 }
             }
             Gap(22.dp)
-            SectionLabel("أصدقائي", count = contacts.size.takeIf { it > 0 }?.toString())
+            SectionLabel("أصدقائي", count = friendsList.size.takeIf { it > 0 }?.toString())
             Gap(8.dp)
-            PrimaryButton("أضف جهة اتصال", icon = R.drawable.ic_plus) { adding = true }
+            PrimaryButton("أضف صديقاً", icon = R.drawable.ic_plus) { adding = true }
             Gap(12.dp)
-            if (contacts.isEmpty()) {
-                Text("لا توجد جهات اتصال بعد. اطلب من صديقك فتح «جهات الاتصال» وعرض رمز QR الخاص به، ثم صوّره من هنا.", style = T.body.copy(color = Qs.muted))
+            if (friendsList.isEmpty()) {
+                Text("لا أصدقاء بعد. اطلب من صديقك أن يعرض «بطاقتي» على جهازه، وصوّرها من «أضف صديقاً»، أو اكتب أرقامها.", style = T.body.copy(color = Qs.muted))
             }
-            contacts.sortedBy { it.name }.forEach { c ->
+            friendsList.sortedBy { it.name }.forEach { c ->
                 Row(
                     Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { detailFp = c.fingerprint }.padding(vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -325,13 +358,13 @@ fun ContactsScreen() {
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text(c.name, style = T.item, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (c.pairOnly) Text("أُضيف برمز قصير", style = T.small) else Text(groupedSafety(c.safety).take(17) + "…", style = T.mono)
+                        if (c.pairOnly) Text("أُضيف بالبطاقة وجهاً لوجه", style = T.small) else Text(groupedSafety(c.safety).take(17) + "…", style = T.mono)
                     }
                     if (c.verified) Tag("تم التحقق", TagKind.Mint) else Tag("لم يُتحقق", TagKind.Outline)
                 }
             }
             Gap(18.dp)
-            Note("أضف صديقك وجهاً لوجه بتصوير رمزه، أو قارن «رقم الأمان» معه بمكالمة إن وصلتك هويته برسالة. هكذا تتأكد أن أحداً لم يستبدلها.", icon = R.drawable.ic_shield)
+            Note("الأقوى: وجهاً لوجه، تصوّر بطاقته (أو تكتب أرقامها) ثم يكتب هو الرقم الذي يظهر لك. وإن وصلك ملف بطاقته برسالة، فقارن «رقم الأمان» معه بمكالمة.", icon = R.drawable.ic_shield)
             Gap(24.dp)
         }
         BottomNav(Screen.Contacts)
@@ -355,61 +388,38 @@ fun ContactsScreen() {
             if (name.isNotBlank() && Identity.rename(context, name.trim().take(40))) me = Identity.public(context)
         }, onDismiss = { renamingMe = false })
     }
-    if (showQr) {
-        val my = me
-        if (my != null) {
-            val shared = remember { Linked.myCard(context) ?: my.optString("card") }
-            val bitmap = remember(shared) { Qr.encode(shared, 1200).asImageBitmap() }
-            AlertDialog(
-                onDismissRequest = { showQr = false },
-                containerColor = Qs.surface,
-                title = { Text(my.optString("name"), style = T.title) },
-                text = {
-                    // A dense code: full brightness and every pixel help the other phone read it.
-                    KeepScreenBright()
-                    Column(Modifier.verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(12.dp)).background(Color.White).padding(6.dp)) {
-                            Image(bitmap, "رمز QR لهويتي", Modifier.fillMaxSize(), filterQuality = FilterQuality.None)
-                        }
-                        Gap(12.dp)
-                        Text("دع صديقك يصوّره من «أضف جهة اتصال» ← «تصوير رمز QR». إن تعذّرت القراءة فقرّب الهاتفين ثم باعدهما ببطء.", style = T.small, textAlign = TextAlign.Center)
-                        Gap(10.dp)
-                        Text("رقم الأمان", style = T.label)
-                        Text(groupedSafety(my.optString("safety")), style = T.monoLarge.copy(lineHeight = 22.sp), textAlign = TextAlign.Center)
-                    }
-                },
-                confirmButton = { TextButton(onClick = { showQr = false }) { Text("تم", style = T.button.copy(color = Qs.brass, fontSize = 15.sp)) } },
-            )
-        }
-    }
     if (adding) {
         AlertDialog(
             onDismissRequest = { adding = false },
             containerColor = Qs.surface,
-            title = { Text("أضف جهة اتصال", style = T.title) },
+            title = { Text("أضف صديقاً", style = T.title) },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AddOption(R.drawable.ic_camera, "تصوير رمز QR", "يقرأ رمز صديقك مباشرة بكاميرا الهاتف") {
+                    CardOption(R.drawable.ic_camera, "صوّر بطاقته", "اطلب منه فتح «بطاقتي» على جهازه، وصوّرها") {
                         adding = false
                         scanning = true
                     }
-                    AddOption(R.drawable.ic_folder, "صورة من المعرض", "لقطة شاشة أو صورة فيها الرمز") {
+                    CardOption(R.drawable.ic_key, "اكتب رقم بطاقته", "بلا كاميرا: الأرقام الاثنا عشر تحت بطاقته") {
                         adding = false
-                        AppState.pickerOpen = true
-                        gallery.launch("image/*")
+                        typing = true
                     }
-                    AddOption(R.drawable.ic_doc, "لصق نص الهوية", "إن وصلتك برسالة تبدأ بـ QSID1:") {
+                    CardOption(R.drawable.ic_image, "اعرض بطاقتي ليصوّرها هو", "ثم تكتب الرقم الذي يظهر عنده") {
                         adding = false
-                        pasting = true
+                        showCard = true
                     }
-                    AddOption(R.drawable.ic_file, "من ملف", "ملف نصي فيه الهوية") {
+                    CardOption(R.drawable.ic_file, "افتح ملف بطاقته", "وصلك بالبلوتوث أو على فلاشة أو برسالة (.qsid)") {
                         adding = false
                         AppState.pickerOpen = true
                         file.launch(arrayOf("*/*"))
                     }
-                    AddOption(R.drawable.ic_key, "إضافة بلا كاميرا", "لهذا الجهاز إن لم تكن له كاميرا: يصوّر صديقك رمزك، ثم تكتب الرمز القصير الذي يظهر عنده") {
+                    CardOption(R.drawable.ic_folder, "صورة بطاقته من المعرض", "لقطة شاشة أو صورة فيها رمز QR") {
                         adding = false
-                        if (me == null) message = "أنشئ هويتك أولاً من «هويتي»: رمز الإضافة يحملها." else offering = true
+                        AppState.pickerOpen = true
+                        gallery.launch("image/*")
+                    }
+                    CardOption(R.drawable.ic_doc, "لصق نص البطاقة", "إن وصلتك برسالة تبدأ بـ QSID") {
+                        adding = false
+                        pasting = true
                     }
                 }
             },
@@ -418,9 +428,9 @@ fun ContactsScreen() {
     }
     if (scanning) {
         QrScanner(
-            title = "صوّر رمز صديقك",
-            hint = "وجّه الكاميرا إلى رمز QR على جهاز صديقك: هويته، أو رمز «إضافة بلا كاميرا».",
-            accept = { it.contains("QSID1:") || it.contains("QSID2:") || it.contains(PAIR_PREFIX) },
+            title = "صوّر بطاقة صديقك",
+            hint = "وجّه الكاميرا إلى بطاقته على جهازه («بطاقتي»). يكفي أن يظهر الرمز كاملاً.",
+            accept = { it.contains("QSC1:") || it.contains("QSID1:") || it.contains("QSID2:") || it.contains(PAIR_PREFIX) },
             onResult = { text ->
                 scanning = false
                 consider(text)
@@ -432,14 +442,36 @@ fun ContactsScreen() {
             },
         )
     }
-    if (offering) {
-        PairOfferDialog(
+    if (showCard) {
+        MyCardDialog(
+            kind = "friend",
             onAdded = { c ->
-                offering = false
+                showCard = false
                 save(contacts + c)
                 Toast.makeText(context, "أُضيف ${c.name}", Toast.LENGTH_SHORT).show()
             },
-            onDismiss = { offering = false },
+            onDismiss = { showCard = false },
+        )
+    }
+    if (typing) {
+        TypeCardDialog(
+            kind = "friend",
+            onCard = { card ->
+                typing = false
+                gotCard = card
+            },
+            onDismiss = { typing = false },
+        )
+    }
+    gotCard?.let { card ->
+        ReplyDialog(
+            card = card,
+            onSaved = { c ->
+                gotCard = null
+                save(contacts + c)
+                Toast.makeText(context, if (c.mine) "رُبط ${c.name}" else "أُضيف ${c.name}", Toast.LENGTH_SHORT).show()
+            },
+            onDismiss = { gotCard = null },
         )
     }
     if (pasting) {
@@ -511,7 +543,7 @@ fun ContactsScreen() {
             text = {
                 Column {
                     if (c.pairOnly) {
-                        Text("أُضيف إلى هذا الجهاز برمز قصير ظهر على جواله. تُشفَّر له الملفات والرسائل بمفتاح لا يعرفه إلا جهازاكما.", style = T.body.copy(color = Qs.muted, fontSize = 13.5.sp))
+                        Text("أُضيف بالبطاقة وجهاً لوجه. تُشفَّر له الملفات والرسائل بمفتاح لا يعرفه إلا جهازاكما.", style = T.body.copy(color = Qs.muted, fontSize = 13.5.sp))
                     } else {
                         Text("رقم الأمان", style = T.label)
                         Gap(6.dp)
@@ -522,7 +554,7 @@ fun ContactsScreen() {
                         Text(if (c.verified) "قارنته معه ووجدته مطابقاً." else "قارنه مع صديقك وجهاً لوجه أو بمكالمة، ثم علّمه كمتحقَّق منه.", style = T.small)
                         if (c.pair.isNotEmpty()) {
                             Gap(6.dp)
-                            Text("مربوط أيضاً برمز قصير: يفتح هذا الهاتف ما يرسله إليك جهازه الذي بلا كاميرا.", style = T.small)
+                            Text("أُضيف أيضاً بالبطاقة: بينكما مفتاح لا يعرفه غيركما.", style = T.small)
                         }
                     }
                     Gap(14.dp)
@@ -568,116 +600,4 @@ fun ContactsScreen() {
         }, { deletingMe = false })
     }
     message?.let { m -> QsAlert("QsCrypt", m, "حسناً", { message = null }, { message = null }, dismiss = null) }
-}
-
-/**
- * "Add without a camera", on the device that has none: it shows a QR code
- * for the friend's phone, then takes the short code that appears there. The
- * QR code holds a fresh secret, so it lives only while this window is open.
- */
-@Composable
-private fun PairOfferDialog(onAdded: (Contact) -> Unit, onDismiss: () -> Unit) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val offer by produceState<String?>(null) {
-        value = withContext(Dispatchers.IO) {
-            val card = Linked.myCard(context).orEmpty()
-            // "" when it could not be made (null while it is being made).
-            Call("pair.offer").put("card", card).blob("identity", Identity.secret(context)).run().takeIf { it.ok }?.json?.optString("text").orEmpty()
-        }
-    }
-    var code by remember { mutableStateOf("") }
-    var name by remember { mutableStateOf("") }
-    var error by remember { mutableStateOf<String?>(null) }
-    var working by remember { mutableStateOf(false) }
-    Dialog(onDismissRequest = { if (!working) onDismiss() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        KeepScreenBright()
-        Column(Modifier.fillMaxSize().background(Qs.base).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
-            Gap(12.dp)
-            TopBar("إضافة بلا كاميرا", onBack = { if (!working) onDismiss() })
-            Gap(4.dp)
-            Text("١. يفتح صديقك على جواله «جهات الاتصال» ← «أضف جهة اتصال» ← «تصوير رمز QR»، ويصوّر هذا الرمز.", style = T.body)
-            Gap(10.dp)
-            Box(
-                Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(12.dp)).background(Color.White).padding(6.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                val o = offer
-                if (o == null) {
-                    CircularProgressIndicator(color = Qs.brass, strokeWidth = 2.dp, modifier = Modifier.size(28.dp))
-                } else if (o.isEmpty()) {
-                    Text("تعذّر تجهيز رمز الإضافة على هذا الجهاز.", style = T.body.copy(color = Color.Black), textAlign = TextAlign.Center)
-                } else {
-                    val bitmap = remember(o) { Qr.encode(o, 1200).asImageBitmap() }
-                    Image(bitmap, "رمز الإضافة", Modifier.fillMaxSize(), filterQuality = FilterQuality.None)
-                }
-            }
-            Gap(16.dp)
-            Text("٢. اكتب الرمز القصير الذي يظهر على جواله، واسمه:", style = T.body)
-            Gap(8.dp)
-            QsField(
-                value = code,
-                onValueChange = { v ->
-                    code = v.uppercase().filter { it.isLetterOrDigit() || it == '-' || it == ' ' }.take(12)
-                    error = null
-                },
-                placeholder = "مثل K7MP-Q4XR",
-                keyboardType = KeyboardType.Ascii,
-                highlighted = true,
-                textStyle = T.monoLarge.copy(fontSize = 18.sp),
-            )
-            Gap(8.dp)
-            QsField(value = name, onValueChange = { name = it.take(40) }, placeholder = "اسم صديقك")
-            error?.let {
-                Gap(8.dp)
-                Text(it, style = T.small.copy(color = Qs.coral))
-            }
-            Gap(14.dp)
-            PrimaryButton(
-                if (working) "جارٍ الإضافة…" else "إضافة",
-                icon = R.drawable.ic_plus,
-                enabled = !working && !offer.isNullOrEmpty() && name.isNotBlank() && code.count { it.isLetterOrDigit() } >= 8,
-            ) {
-                val o = offer?.takeIf { it.isNotEmpty() } ?: return@PrimaryButton
-                val typed = code
-                working = true
-                error = null
-                scope.launch {
-                    val valid = withContext(Dispatchers.IO) { Call("pair.check").put("offer", o).blob("code", typed.toByteArray(Charsets.UTF_8)).run().ok }
-                    if (!valid) {
-                        working = false
-                        error = "هذا الرمز غير صحيح. اكتبه كما يظهر على جوال صديقك."
-                        return@launch
-                    }
-                    val key = withContext(Dispatchers.Default) { Call("pair.key").put("offer", o).blob("code", typed.toByteArray(Charsets.UTF_8)).bytes() }
-                    working = false
-                    val sealed = key?.takeIf { it.size == 32 }?.let { PairKeys.seal(it) }.orEmpty()
-                    key?.fill(0)
-                    if (sealed.isEmpty()) {
-                        error = "تعذّر حفظ الإضافة على هذا الجهاز."
-                        return@launch
-                    }
-                    onAdded(Contact(name.trim().take(40), "", "", PairKeys.newFingerprint(), "", true, System.currentTimeMillis(), pair = sealed))
-                }
-            }
-            Gap(12.dp)
-            Note("الرمز القصير يعمل مع هذا الرمز المعروض فقط. إن أغلقت هذه النافذة يتغيّر، فيصوّره صديقك من جديد.", icon = R.drawable.ic_shield)
-            Gap(24.dp)
-        }
-    }
-}
-
-@Composable
-private fun AddOption(icon: Int, title: String, sub: String, onClick: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Qs.surface2).clickable(onClick = onClick).padding(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        QsIcon(icon, Qs.brass, 22.dp)
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(title, style = T.item)
-            Text(sub, style = T.small)
-        }
-    }
 }

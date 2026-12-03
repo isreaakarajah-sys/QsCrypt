@@ -83,6 +83,33 @@ fun ShareInScreen() {
         androidx.compose.runtime.LaunchedEffect(Unit) { AppState.pop() }
         return
     }
+    var sharedCard by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    var shareMessage by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    sharedCard?.let { json ->
+        val p = remember(json) { JSONObject(json) }
+        QsAlert(
+            title = "إضافة ${p.optString("name")}؟",
+            text = "رقم الأمان:\n${groupedSafety(p.optString("safety"))}\n\nقارنه مع صديقك (في «بطاقتي» عنده) وجهاً لوجه أو بمكالمة. إن تطابق، فالبطاقة له فعلاً.",
+            confirm = "أضف",
+            onConfirm = {
+                val keys = p.optJSONArray("signKeys")?.let { a -> (0 until a.length()).map { a.optString(it) } } ?: emptyList()
+                val c = Contact(p.optString("name"), p.optString("card"), p.optString("safety"), p.optString("fingerprint"), p.optString("signKey"), false, System.currentTimeMillis(), keys)
+                val list = Prefs.contacts()
+                val old = list.firstOrNull { it.fingerprint == c.fingerprint }
+                Prefs.saveContacts(list.filter { it.fingerprint != c.fingerprint } + c.copy(name = old?.name ?: c.name, pair = old?.pair.orEmpty(), verified = old?.verified ?: false))
+                sharedCard = null
+                AppState.shared = emptyList()
+                android.widget.Toast.makeText(context, "أُضيف ${c.name}", android.widget.Toast.LENGTH_SHORT).show()
+            },
+            onDismiss = { sharedCard = null },
+        )
+    }
+    shareMessage?.let { m ->
+        QsAlert("QsCrypt", m, "حسناً", {
+            shareMessage = null
+            AppState.shared = emptyList()
+        }, { shareMessage = null }, dismiss = null)
+    }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
         Gap(20.dp)
         TopBar("ملفات مشتركة", onBack = {
@@ -101,6 +128,46 @@ fun ShareInScreen() {
                     }
                 }
                 if (docs.size > 6) Text("و${docs.size - 6} ملفات أخرى", style = T.small)
+            }
+        }
+        // A friend's card file (.qsid, by Bluetooth or a flash drive), or contacts from my linked device.
+        val one = docs.singleOrNull()
+        val uri = AppState.shared.singleOrNull()
+        if (one != null && uri != null && one.name.endsWith(".qsid", ignoreCase = true) && one.size in 1..65_536) {
+            Gap(14.dp)
+            QsCard(glow = true, onClick = {
+                val text = runCatching { context.contentResolver.openInputStream(uri)?.use { String(it.readBytes(), Charsets.UTF_8) } }.getOrNull()
+                val card = findCard(text)
+                val r = card?.let { Call("id.parseCard").put("card", it).run() }
+                when {
+                    r == null || !r.ok -> shareMessage = "ملف البطاقة تالف أو ناقص."
+                    r.json.optString("fingerprint") == com.qscrypt.app.Identity.public(context)?.optString("fingerprint") -> shareMessage = "هذه بطاقتك أنت."
+                    else -> sharedCard = r.json.toString()
+                }
+            }) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Tile(R.drawable.ic_users, Qs.brass, size = 40.dp, radius = 12.dp, iconSize = 20.dp)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("بطاقة صديق", style = T.item)
+                        Text("أضف صاحبها إلى أصدقائك", style = T.small)
+                    }
+                    QsIcon(R.drawable.ic_chev, Qs.muted, 18.dp)
+                }
+            }
+        }
+        if (one != null && uri != null && one.name.startsWith("جهات-الاتصال") && one.name.endsWith(".qsc") && com.qscrypt.app.myDevices().isNotEmpty()) {
+            Gap(14.dp)
+            QsCard(glow = true, onClick = { shareMessage = importContacts(context, uri) }) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Tile(R.drawable.ic_switch, Qs.mint, size = 40.dp, radius = 12.dp, iconSize = 20.dp)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("جهات اتصال من جهازك", style = T.item)
+                        Text("أضفها إلى هذا الهاتف", style = T.small)
+                    }
+                    QsIcon(R.drawable.ic_chev, Qs.muted, 18.dp)
+                }
             }
         }
         Gap(18.dp)
@@ -279,7 +346,7 @@ fun MessageScreen() {
     var opened by remember { mutableStateOf<JSONObject?>(null) }
     val hasIdentity = remember { Identity.exists(context) }
     val canOpen = remember { canOpenAsRecipient(context) }
-    val contacts = remember { Prefs.contacts() }
+    val contacts = remember { com.qscrypt.app.friends() }
 
     fun open(raw: String) {
         error = null
@@ -333,10 +400,8 @@ fun MessageScreen() {
         if (tab == 0) {
             val sealedText = sealed
             if (sealedText != null) {
-                val bmp = remember(sealedText) { runCatching { Qr.encode(sealedText, 1000).asImageBitmap() }.getOrNull() }
-                Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Color.White).padding(10.dp), contentAlignment = Alignment.Center) {
-                    if (bmp != null) Image(bmp, contentDescription = "رمز الرسالة", modifier = Modifier.fillMaxWidth()) else Text("تعذّر رسم الرمز", style = T.body.copy(color = Color.Black))
-                }
+                // A touch shows the code over the whole screen, at full brightness.
+                QrBox(sealedText, "رمز الرسالة", target = 1000)
                 Gap(10.dp)
                 Text(
                     (if (chosen.isNotEmpty()) "يقرؤها: ${chosen.joinToString("، ") { it.name }}" else "تُقرأ بكلمة المرور") + if (password.isNotEmpty() && chosen.isNotEmpty()) " أو بكلمة المرور" else "",

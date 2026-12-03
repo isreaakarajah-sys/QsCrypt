@@ -422,7 +422,7 @@ fun NewContainerScreen(format: String, usb: UsbTarget? = null) {
                     else -> {
                         call.blob("password", if (pw.isNotEmpty()) pw.copyOf() else null)
                             .put("recovery", protection.recovery).put("recipients", recipientCards(context, protection)).put("policy", protection.policy())
-                            .pairedOf(protection.recipients.toList())
+                            .pairedOf(protection.recipients.toList(), andMine = protection.includeMe && protection.recipients.isNotEmpty())
                         if (protection.duress && protection.duressPassword.isNotEmpty()) call.blob("duress", protection.duressPassword.toByteArray(Charsets.UTF_8))
                     }
                 }
