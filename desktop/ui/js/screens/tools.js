@@ -103,7 +103,7 @@ export const QscEncrypt = {
             .file('in', f.path, 'r').file('out', out, 'new');
           if (duress) c.blob('duress', C.utf8(duress));
           if (identity) c.put('sign', true).blob('identity', identity.slice());
-          await addPaired(c, prot.recipients);
+          await addPaired(c, prot.recipients, prot.includeMe && prot.recipients.length > 0);
           const r = await c.run({ job: job.id });
           if (!r.ok) { invoke('fs_remove', { path: out }).catch(() => {}); if (r.code === 'cancelled') { job.state = 'cancelled'; break; } C.check(r); }
           outs.push(out);
@@ -467,7 +467,7 @@ export const Messages = {
         <label class="lbl" style="margin-top:0">النص</label>
         <textarea v-model="text" class="area" rows="7" dir="auto" placeholder="اكتب رسالتك السرية…"></textarea>
         <label class="lbl">إلى</label>
-        <div class="chips"><button v-for="c in S.contacts" :key="c.card" class="chip" :class="{on: to.includes(c)}" @click="pickTo(c)">{{ c.name }}</button><span v-if="!S.contacts.length" class="t-small">لا جهات اتصال؛ استخدم كلمة مرور.</span></div>
+        <div class="chips"><button v-for="c in S.contacts.filter((x) => !x.mine)" :key="c.fingerprint" class="chip" :class="{on: to.includes(c)}" @click="pickTo(c)">{{ c.name }}</button><span v-if="!S.contacts.some((x) => !x.mine)" class="t-small">لا جهات اتصال؛ استخدم كلمة مرور.</span></div>
         <label class="lbl">كلمة مرور {{ to.length ? '(اختيارية)' : '' }}</label>
         <qs-field v-model="pw" icon="key" password></qs-field>
         <div class="rows" style="margin-top:10px"><set-row icon="edit" title="توقيع باسمي" v-model="sign"></set-row></div>
@@ -481,7 +481,7 @@ export const Messages = {
       </div>
       <div>
         <div v-if="err" class="note coral"><i class="ic i-alert"></i><span>{{ err }}</span></div>
-        <div v-if="out" class="card" style="text-align:center"><div class="qr"><img :src="out.qr" style="width:230px;height:230px;image-rendering:pixelated;display:block"></div>
+        <div v-if="out" class="card" style="text-align:center"><qr-img :text="out.text" :size="230" alt="رمز الرسالة"></qr-img>
           <div style="display:flex;gap:8px;justify-content:center;margin-top:10px"><button class="btn secondary sm" @click="saveQr"><i class="ic i-download"></i>حفظ الصورة</button><button class="btn secondary sm" @click="C.copyText(out.text)"><i class="ic i-copy"></i>نسخ النص</button></div></div>
         <div v-if="opened" class="card"><div class="t-label">الرسالة</div><div class="t-body" style="white-space:pre-wrap;user-select:text;margin-top:6px" dir="auto">{{ opened.text }}</div>
           <div v-if="opened.sig" class="t-small" style="margin-top:8px">التوقيع: {{ opened.sig }}</div>

@@ -182,6 +182,7 @@ fn run(elevated_restart: bool) {
                 if let Ok(h) = w.hwnd() {
                     win::style_window(h.0 as isize);
                 }
+                fit_window(&w);
             }
 
             #[cfg(all(windows, feature = "mount"))]
@@ -332,6 +333,30 @@ fn run(elevated_restart: bool) {
 }
 
 // ---------------------------------------------------------------- commands
+
+/// The window is laid out for 960 × 600 and shown a third larger (1280 ×
+/// 800) when the screen has room, less when it has not: the page is zoomed
+/// to match, so everything grows together and stays sharp. It is still
+/// hidden here, so the change is never seen.
+fn fit_window(w: &WebviewWindow) {
+    const BASE_W: f64 = 960.0;
+    const BASE_H: f64 = 600.0;
+    let mut zoom: f64 = 4.0 / 3.0;
+    let monitor = w.current_monitor().ok().flatten().or_else(|| w.primary_monitor().ok().flatten());
+    if let Some(m) = monitor {
+        let s = m.scale_factor();
+        let (mw, mh) = (m.size().width as f64 / s, m.size().height as f64 / s);
+        // Room for the taskbar and a margin around the window.
+        zoom = zoom.min((mw - 48.0) / BASE_W).min((mh - 112.0) / BASE_H);
+    }
+    if zoom <= 1.01 {
+        return;
+    }
+    if w.set_zoom(zoom).is_ok() {
+        let _ = w.set_size(tauri::LogicalSize::new((BASE_W * zoom).round(), (BASE_H * zoom).round()));
+        let _ = w.center();
+    }
+}
 
 /// The first screen is drawn: show the window (it starts hidden, so there is
 /// no white flash).

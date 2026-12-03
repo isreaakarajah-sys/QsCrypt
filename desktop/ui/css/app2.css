@@ -182,3 +182,17 @@ html:not(.fonts) .splash .verse .txt { font-size: 28px; }
 .field input.pw:placeholder-shown { text-align: right; }
 .t-mono[style*="pre"], .card .t-mono { white-space: pre-line; }
 .link-code { font: 500 44px/1.2 var(--f-mono); letter-spacing: 6px; color: var(--brass); margin: 12px 0 6px; }
+
+/* Cards (card.js): a friend or one of my devices, face to face. */
+.qr-wrap { display: inline-block; }
+.qr.zoomable { cursor: zoom-in; transition: transform .12s ease; }
+.qr.zoomable:hover { transform: scale(1.02); }
+.qr-big { position: fixed; inset: 0; z-index: 9999; background: #fff; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; cursor: zoom-out; }
+.qr-big-hint { color: #0a2a20; font: 13px/1.4 var(--f-print); }
+.card-face { background: linear-gradient(160deg, var(--surface2), var(--surface) 70%); border: 1px solid rgba(201, 162, 74, .35); border-radius: 22px; padding: 16px 18px 14px; box-shadow: 0 10px 30px rgba(0, 0, 0, .25), inset 0 1px 0 rgba(255, 255, 255, .04); }
+.card-face-top { display: flex; gap: 12px; align-items: center; margin-bottom: 14px; }
+.card-brand { font: 600 11px/1 var(--f-mono); color: var(--brass); letter-spacing: 1px; }
+.card-digits { font: 500 28px/1.3 var(--f-mono); letter-spacing: 3px; color: var(--ivory); margin: 12px 0 4px; direction: ltr; unicode-bidi: isolate; white-space: nowrap; }
+.digits-field input { font: 500 24px/1 var(--f-mono); letter-spacing: 3px; direction: ltr; text-align: center; }
+.link-code.ltr { direction: ltr; unicode-bidi: isolate; white-space: nowrap; }
+.ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

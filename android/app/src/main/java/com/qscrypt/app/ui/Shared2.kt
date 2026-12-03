@@ -253,7 +253,8 @@ private fun ActionChoice(destroy: Boolean, onChange: (Boolean) -> Unit) {
 /** QsCrypt options: who can open it, and policies. `container` hides file-only ones. */
 @Composable
 fun ProtectionEditor(p: Protection, container: Boolean, hasIdentity: Boolean, hasPassword: Boolean) {
-    val contacts = remember { com.qscrypt.app.friends() }
+    // Friends first, then my linked devices: choosing «حاسوبي» encrypts for it.
+    val contacts = remember { com.qscrypt.app.friends() + com.qscrypt.app.myDevices() }
     val mineCount = remember { com.qscrypt.app.myDevices().size }
     var pickContacts by remember { mutableStateOf(false) }
     Text("من يستطيع الفتح", style = T.label)

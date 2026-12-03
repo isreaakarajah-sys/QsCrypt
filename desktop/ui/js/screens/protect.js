@@ -50,10 +50,14 @@ async function pairKey(c) {
   return k && k.length === 32 ? k : null;
 }
 
-/** Adds the shared keys of the chosen contacts that were added here with a short code. */
-export async function addPaired(call, contacts) {
+/** Adds the shared keys of the chosen contacts that were added here by card
+ *  (or short code), and with `andMine` those of my linked devices: what I
+ *  encrypt for myself opens on them too. */
+export async function addPaired(call, contacts, andMine = false) {
   const idx = [];
-  for (const c of contacts || []) {
+  const all = (contacts || []).slice();
+  if (andMine) for (const d of S.contacts) if (d.mine && !all.includes(d)) all.push(d);
+  for (const c of all) {
     if (c.card) continue;
     const k = await pairKey(c);
     if (k) { idx.push(call.blobIndex(k)); C.wipe(k); }
@@ -123,7 +127,9 @@ const RISKS = {
 export const ProtectionEditor = {
   props: { p: Object, file: Boolean },
   setup(props) {
-    const contacts = computed(() => S.contacts);
+    // Friends first, then my linked devices: choosing «جوالي» encrypts for it.
+    const contacts = computed(() => [...S.contacts.filter((c) => !c.mine), ...S.contacts.filter((c) => c.mine)]);
+    const mineCount = computed(() => S.contacts.filter((c) => c.mine).length);
     const toggle = async (key) => {
       const p = props.p;
       if (!p[key] && RISKS[key]) {
@@ -138,15 +144,15 @@ export const ProtectionEditor = {
       if (i >= 0) p.recipients.splice(i, 1); else p.recipients.push(c);
     };
     const chosen = (c) => props.p.recipients.some((x) => x.fingerprint === c.fingerprint);
-    return { props, contacts, toggle, pick, chosen };
+    return { props, contacts, mineCount, toggle, pick, chosen };
   },
   template: `<div class="rows">
     <div class="row" style="align-items:flex-start">
       <i class="ic i-users" style="margin-top:3px"></i>
       <div class="tx"><div class="a">من يستطيع فتحه</div><div class="b">اختر جهات اتصال يفتحونه بهويتهم دون كلمة مرور</div>
-        <div v-if="contacts.length" class="chips" style="margin-top:8px"><button v-for="c in contacts" :key="c.card" class="chip" :class="{on: chosen(c)}" @click="pick(c)">{{ c.name }}</button></div>
+        <div v-if="contacts.length" class="chips" style="margin-top:8px"><button v-for="c in contacts" :key="c.fingerprint" class="chip" :class="{on: chosen(c)}" @click="pick(c)">{{ c.name }}</button></div>
         <div v-else class="t-small" style="margin-top:6px">لا جهات اتصال بعد. أضفها من «جهات الاتصال».</div>
-        <label v-if="props.p.recipients.length" class="t-small" style="display:flex;gap:8px;align-items:center;margin-top:8px"><qs-switch v-model="props.p.includeMe"></qs-switch>أنا أيضاً (بهويتي)</label>
+        <label v-if="props.p.recipients.length" class="t-small" style="display:flex;gap:8px;align-items:center;margin-top:8px"><qs-switch v-model="props.p.includeMe"></qs-switch>{{ mineCount ? 'أنا أيضاً (بهويتي وأجهزتي المربوطة)' : 'أنا أيضاً (بهويتي)' }}</label>
       </div>
     </div>
     <set-row icon="key" title="مفتاح استرداد" sub="مفتاح طويل يفتحه إن نسيت كلمة المرور؛ يُعرض لك مرة واحدة" :model-value="props.p.recovery" @update:model-value="props.p.recovery = $event"></set-row>

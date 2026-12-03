@@ -100,7 +100,7 @@ export const NewVolume = {
           c.put('method', f.method).put('vhd', !props.usb).put('description', 'QsCrypt').blob('password', pw);
         } else {
           c.blob('password', f.pw ? pw : null).put('recovery', prot.recovery).put('recipients', await recipientCards(prot)).put('policy', policyOf(prot));
-          await addPaired(c, prot.recipients);
+          await addPaired(c, prot.recipients, prot.includeMe && prot.recipients.length > 0);
           if (prot.duress && prot.duressPassword) c.blob('duress', C.utf8(prot.duressPassword));
         }
         if (props.usb) c.srcUsb(props.usb); else c.src(f.path, 'new');

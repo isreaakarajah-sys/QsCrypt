@@ -1,14 +1,14 @@
 // جهات الاتصال وهويتي: my identity (X25519 + ML-KEM-768 + Ed25519, kept
-// with DPAPI), contacts' cards (QR picture, text, file), safety numbers,
-// linking the phone, and adding a friend with a short code when this PC has
-// no camera (core pair.rs): the PC shows a QR code, the friend's phone reads
-// it and shows 8 characters typed here; both then share a key (DPAPI here).
+// with DPAPI), contacts' cards (QR picture, text, file), safety numbers, my
+// card for adding friends face to face (card.js: a small QR code and twelve
+// digits, answered with twelve more), and linking my devices.
 
 import { ref, computed, onMounted } from '../vendor/vue.esm-browser.prod.js';
 import * as C from '../core.js';
 import { S, invoke } from '../core.js';
 import { openMenu } from '../ui.js';
 import { myPublic, myCard } from './protect.js';
+import { readCard, answerCard, typeCard, friends } from './card.js';
 
 const sortContacts = () => S.contacts.sort((a, b) => a.name.localeCompare(b.name, 'ar'));
 const newPairId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
@@ -36,47 +36,13 @@ export async function acceptPairing(text) {
   return c;
 }
 
-/** «إضافة بلا كاميرا» on this PC: shows a QR code for the friend's phone, then takes the short code shown there. */
-export async function addWithoutCamera() {
-  const id = await C.secretRead('identity');
-  if (!id) { C.fail('أنشئ هويتك أولاً من «هويتي»: رمز الإضافة يحملها.'); return null; }
-  const card = await myCard();
-  const r = await new C.Call('pair.offer').put('card', card).blob('identity', id).run();
-  if (!r.ok) { C.fail(r.error); return null; }
-  // The offer holds a fresh secret: it lives only in this function.
-  const offer = r.json.text;
-  const qr = C.qrDataUrl(offer, offer.length > 3000 ? 2 : 3, 3);
-  let typed = null;
-  for (;;) {
-    typed = await C.dialog({
-      title: 'إضافة بلا كاميرا', icon: 'qr', wide: true, dismissable: false,
-      text: '١. على جوال صديقك: «جهات الاتصال» ← «أضف جهة اتصال» ← «تصوير رمز QR»، ويصوّر هذا الرمز.\n٢. اكتب الرمز القصير الذي يظهر على جواله.',
-      input: { label: 'الرمز القصير', placeholder: 'مثل K7MP-Q4XR', validate: (v) => (String(v).replace(/[^0-9A-Za-z\u0660-\u0669\u06F0-\u06F9]/g, '').length >= 8 ? '' : 'الرمز 8 خانات، كما يظهر على جوال صديقك') },
-      html: `<div class="qr" style="text-align:center;margin-top:12px"><img src="${qr}" style="width:320px;height:320px;image-rendering:pixelated"></div>`,
-      buttons: [{ label: 'إلغاء', value: null, kind: 'secondary' }, { label: 'متابعة', value: 'ok', kind: 'primary' }],
-    });
-    if (typed == null) return null;
-    const chk = await new C.Call('pair.check').put('offer', offer).blob('code', C.utf8(typed)).run();
-    if (chk.ok) break;
-    await C.inform('الرمز غير صحيح', 'اكتبه كما يظهر على جوال صديقك. الرمز المعروض هنا لم يتغيّر، فلا حاجة لتصويره من جديد.');
-  }
-  const name = await C.promptText('اسم صديقك', { label: 'الاسم', ok: 'إضافة', validate: (v) => (v.trim() ? '' : 'اكتب اسماً') });
-  if (!name) return null;
-  const key = await new C.Call('pair.key').put('offer', offer).blob('code', C.utf8(typed)).bytes();
-  if (!key || key.length !== 32) { C.fail('تعذّر إكمال الإضافة على هذا الحاسوب.'); return null; }
-  const pid = newPairId();
-  await C.secretWrite('pair-' + pid, key);
-  C.wipe(key);
-  const c = { name: name.trim(), card: '', safety: '', fingerprint: 'pair:' + pid, signKey: '', signKeys: [], devices: 0, verified: true, added: Date.now(), pair: pid };
-  S.contacts.push(c);
-  sortContacts();
-  C.saveProfile();
-  C.toast('أُضيف ' + c.name, 'ok');
-  return c;
-}
-
 export async function addContactFromCard(card, name0 = '') {
   card = String(card || '').trim();
+  if (card.includes('QSC1:')) {
+    const got = await readCard(card.slice(card.indexOf('QSC1:')));
+    if (got.card) answerCard(got.card); else C.fail(got.error);
+    return null;
+  }
   if (card.includes('QSPAIR1:')) return acceptPairing(card.slice(card.indexOf('QSPAIR1:')));
   const r = await new C.Call('id.parseCard').put('card', card).run();
   if (!r.ok) { C.fail('هذه ليست بطاقة جهة اتصال صالحة من QsCrypt.'); return null; }
@@ -107,7 +73,7 @@ export const Contacts = {
       addContactFromCard(t);
     };
     const fromText = async () => {
-      const t = await C.promptText('لصق بطاقة', { label: 'نص البطاقة (يبدأ بـ QSID)', ok: 'متابعة' });
+      const t = await C.promptText('لصق بطاقة', { label: 'نص البطاقة (يبدأ بـ QSID أو QSC1)', ok: 'متابعة' });
       if (t) addContactFromCard(t);
     };
     const fromFile = async () => {
@@ -116,7 +82,8 @@ export const Contacts = {
       const b = new Uint8Array(await invoke('fs_read', { path: got[0], max: 64 << 10 }));
       addContactFromCard(C.fromUtf8(b));
     };
-    const fromCamera = () => C.go('Camera', { scan: true, title: 'تصوير بطاقة', onCode: (t) => { C.back(); addContactFromCard(t); } });
+    const fromCamera = () => C.go('Camera', { scan: true, title: 'تصوير بطاقة صديق', onCode: (t) => { C.back(); addContactFromCard(t); } });
+    const list = computed(() => friends());
     const menu = (ev, c) => openMenu(ev, [
       { label: 'رقم الأمان', icon: 'shield', action: () => verify(c) },
       { label: 'إعادة تسمية', icon: 'edit', action: async () => { const n = await C.promptText('إعادة تسمية', { value: c.name, label: 'الاسم' }); if (n && n.trim()) { c.name = n.trim(); C.saveProfile(); } } },
@@ -125,33 +92,54 @@ export const Contacts = {
       { label: 'حذف', icon: 'trash', danger: true, action: async () => { if (await C.ask('حذف جهة الاتصال؟', `«${c.name}»: لن تستطيع تشفير ملفات له حتى تضيفه من جديد. ما شفّرته له سابقاً يبقى.`, 'حذف', { danger: true })) { if (c.pair) await C.secretRemove('pair-' + c.pair); S.contacts.splice(S.contacts.indexOf(c), 1); C.saveProfile(); } } },
     ]);
     const verify = async (c) => {
-      if (!c.card) { await C.inform(c.name, 'أُضيف إلى هذا الحاسوب برمز قصير ظهر على جواله. تُشفَّر له الملفات والرسائل بمفتاح لا يعرفه إلا جهازاكما.'); return; }
+      if (!c.card) { await C.inform(c.name, 'أُضيف بالبطاقة وجهاً لوجه. تُشفَّر له الملفات والرسائل بمفتاح لا يعرفه إلا جهازاكما.'); return; }
       const v = await C.dialog({ title: `رقم الأمان · ${c.name}`, icon: 'shield', text: 'قارن هذا الرقم مع ما يظهر عند «' + c.name + '» لبطاقتك (أو بالهاتف وجهاً لوجه). إن تطابق، فلا أحد بدّل البطاقة في الطريق.', html: `<div class="safety ltr">${c.safety.replace(/[<>&]/g, '')}</div>`, buttons: [{ label: 'إغلاق', value: null, kind: 'secondary' }, { label: c.verified ? 'إلغاء التحقق' : 'تطابق: موثوق', value: 'v', kind: 'primary' }] });
       if (v === 'v') { c.verified = !c.verified; C.saveProfile(); }
     };
-    return { S, me, loading, fromImage, fromText, fromFile, fromCamera, menu, verify, C,
-      addMenu: (ev) => openMenu(ev, [{ label: 'من صورة QR…', icon: 'image', action: fromImage }, { label: 'بكاميرا الحاسوب', icon: 'camera', action: fromCamera }, { label: 'لصق نص البطاقة…', icon: 'paste', action: fromText }, { label: 'من ملف بطاقة…', icon: 'file', action: fromFile }, { sep: true }, { label: 'إضافة بلا كاميرا (رمز قصير)…', icon: 'qr', action: addWithoutCamera }]) };
+    const myDevicesText = computed(() => {
+      const d = S.contacts.filter((c) => c.mine);
+      if (d.length) return 'مربوط مع ' + d.map((c) => '«' + c.name + '»').join('، ');
+      if (S.prefs.linked) return 'مربوط مع «' + (S.prefs.linked.other ? S.prefs.linked.other.name : 'الهاتف') + '» (ربط قديم)';
+      return 'الجوال والحاسوب كجهاز واحد: يصوّر الجوال بطاقة الربط وتكتب هنا رقمه';
+    });
+    return { S, me, loading, list, myDevicesText, fromImage, fromText, fromFile, fromCamera, menu, verify, C,
+      addMenu: (ev) => openMenu(ev, [
+        { label: 'اعرض بطاقتي (يصوّرها صديقك)', icon: 'qr', action: () => C.go('Card', { kind: 'friend' }) },
+        { label: 'اكتب رقم بطاقة صديق…', icon: 'key', action: () => typeCard('friend') },
+        { sep: true },
+        { label: 'من ملف بطاقة (.qsid)…', icon: 'file', action: fromFile },
+        { label: 'من صورة QR…', icon: 'image', action: fromImage },
+        { label: 'بكاميرا الحاسوب', icon: 'camera', action: fromCamera },
+        { label: 'لصق نص البطاقة…', icon: 'paste', action: fromText },
+      ]) };
   },
   template: `<div class="scroll">
     <div class="head"><div class="grow"><h1>جهات الاتصال</h1><div class="sub">شفّر لهم ملفات وحاويات يفتحونها بهويتهم، دون تبادل كلمات مرور</div></div>
-      <button class="btn primary sm" @click="addMenu"><i class="ic i-plus"></i>إضافة</button></div>
-    <div class="card click" style="display:flex;gap:12px;align-items:center;margin-top:12px" @click="C.go('Identity', {title: 'هويتي'})">
+      <button class="btn primary sm" @click="addMenu"><i class="ic i-plus"></i>أضف صديقاً</button></div>
+    <div class="grid2" style="gap:10px;margin-top:12px">
+      <div class="card click glow" style="display:flex;gap:12px;align-items:center" @click="C.go('Card', {kind: 'friend'})">
+        <div class="tile"><i class="ic i-qr"></i></div>
+        <div style="flex:1;min-width:0"><div class="t-item-l">بطاقتي</div><div class="t-small">يصوّرها صديقك بجواله، ثم تكتب هنا رقمه</div></div>
+        <i class="ic s16 i-chev chev"></i>
+      </div>
+      <div class="card click" style="display:flex;gap:12px;align-items:center" @click="C.go('Link', {title: 'ربط أجهزتي'})">
+        <div class="tile mint"><i class="ic i-phone"></i></div>
+        <div style="flex:1;min-width:0"><div class="t-item-l">ربط أجهزتي</div><div class="t-small">{{ myDevicesText }}</div></div>
+        <i class="ic s16 i-chev chev"></i>
+      </div>
+    </div>
+    <div class="card click" style="display:flex;gap:12px;align-items:center;margin-top:10px" @click="C.go('Identity', {title: 'هويتي'})">
       <div class="tile"><i class="ic i-key"></i></div>
-      <div style="flex:1;min-width:0"><div class="t-item-l">{{ me ? me.name || 'هويتي' : 'هويتي' }}</div>
-        <div class="t-small">{{ loading ? '…' : me ? (S.prefs.linked ? 'مربوطة بالهاتف · ' : 'بطاقتك جاهزة للمشاركة · ') + 'رقم الأمان ' + (S.prefs.linked ? S.prefs.linked.safety : me.safety).slice(0, 11) + '…' : 'أنشئ هويتك ليشفّر لك الآخرون' }}</div></div>
+      <div style="flex:1;min-width:0"><div class="t-item-l">{{ me ? (me.name || 'هويتي') + ' · هويتي وملف بطاقتي' : 'هويتي وملف بطاقتي' }}</div>
+        <div class="t-small">{{ loading ? '…' : me ? 'ملف بطاقتك (.qsid) لفلاشة أو بلوتوث · رقم الأمان ' + (S.prefs.linked ? S.prefs.linked.safety : me.safety).slice(0, 11) + '…' : 'أنشئ هويتك ليشفّر لك الآخرون بملف بطاقتك' }}</div></div>
       <i class="ic s16 i-chev chev"></i>
     </div>
-    <div class="card click" style="display:flex;gap:12px;align-items:center;margin-top:8px" @click="C.go('Link', {title: 'ربط الهاتف'})">
-      <div class="tile mint"><i class="ic i-phone"></i></div>
-      <div style="flex:1;min-width:0"><div class="t-item-l">ربط الهاتف</div><div class="t-small">{{ S.prefs.linked ? 'مربوط مع «' + (S.prefs.linked.other ? S.prefs.linked.other.name : 'الهاتف') + '»' : 'هوية واحدة على الهاتف والحاسوب، وجهات اتصال مشتركة' }}</div></div>
-      <i class="ic s16 i-chev chev"></i>
-    </div>
-    <div class="section"><span class="t">جهات الاتصال</span><span class="n">{{ S.contacts.length }}</span></div>
-    <div v-if="!S.contacts.length" class="empty"><div class="tile"><i class="ic i-users" style="width:26px;height:26px"></i></div><div class="t-title">لا جهات اتصال بعد</div><div class="t-body muted">أضف بطاقة صديق من صورة QR أو نص أو ملف.</div></div>
+    <div class="section"><span class="t">أصدقائي</span><span class="n">{{ list.length }}</span></div>
+    <div v-if="!list.length" class="empty"><div class="tile"><i class="ic i-users" style="width:26px;height:26px"></i></div><div class="t-title">لا أصدقاء بعد</div><div class="t-body muted">اعرض «بطاقتي» ليصوّرها صديقك بجواله، أو اكتب رقم بطاقته، أو افتح ملف بطاقته.</div></div>
     <div v-else class="rows">
-      <div v-for="c in S.contacts" :key="c.fingerprint" class="row click" @click="verify(c)" @contextmenu.prevent="menu($event, c)">
+      <div v-for="c in list" :key="c.fingerprint" class="row click" @click="verify(c)" @contextmenu.prevent="menu($event, c)">
         <div class="tile" style="width:36px;height:36px;border-radius:50%"><span class="t-item">{{ c.name.slice(0, 1) }}</span></div>
-        <div class="tx"><div class="a">{{ c.name }}</div><div class="b" :class="c.card ? 'ltr' : ''" style="text-align:right">{{ c.card ? c.safety.slice(0, 23) + '…' : 'أُضيف برمز قصير' }}</div></div>
+        <div class="tx"><div class="a">{{ c.name }}</div><div class="b" :class="c.card ? 'ltr' : ''" style="text-align:right">{{ c.card ? c.safety.slice(0, 23) + '…' : 'أُضيف بالبطاقة وجهاً لوجه' }}</div></div>
         <span v-if="c.verified" class="tag mint">موثوق</span>
         <button class="iconbtn" @click.stop="menu($event, c)"><i class="ic i-more"></i></button>
       </div>
@@ -215,15 +203,15 @@ export const Identity = {
       <div class="t-small" style="margin-top:12px">لديك هوية على هاتفك؟ استخدم «ربط الهاتف» لتصبح هوية واحدة.</div>
     </div>
     <div v-else class="grid2" style="gap:18px;align-items:start;margin-top:12px">
-      <div class="card" style="text-align:center"><div class="qr"><img :src="qr" style="width:220px;height:220px;image-rendering:pixelated;display:block"></div>
-        <div class="t-item-l" style="margin-top:10px">{{ linked ? linked.name : me.name }}</div><div class="t-small">{{ linked ? 'بطاقة مشتركة للهاتف والحاسوب: من يشفّر لك بها يفتح ملفه أي جهاز منهما' : 'اعرضها لمن يريد إضافتك، أو أرسل له صورتها' }}</div></div>
+      <div class="card" style="text-align:center"><qr-img :text="card" :size="220" alt="بطاقة هويتي"></qr-img>
+        <div class="t-item-l" style="margin-top:10px">{{ linked ? linked.name : me.name }}</div><div class="t-small">{{ linked ? 'بطاقة مشتركة للهاتف والحاسوب: من يشفّر لك بها يفتح ملفه أي جهاز منهما' : 'رمز كبير: اضغطه لملء الشاشة. الأسهل: احفظ ملف البطاقة (.qsid) على فلاشة أو أرسله بالبلوتوث' }}</div></div>
       <div>
         <label class="lbl">رقم الأمان</label>
         <div class="card"><div class="safety ltr">{{ linked ? linked.safety : me.safety }}</div></div>
         <div v-if="linked" class="note mint" style="margin-top:10px"><i class="ic i-link"></i><span>مربوط مع «{{ linked.other ? linked.other.name : 'الهاتف' }}». أرسل هذه البطاقة الجديدة لجهات اتصالك ليشفّروا للجهازين معاً.</span></div>
         <div class="rows" style="margin-top:12px">
           <set-row icon="image" title="حفظ صورة البطاقة (PNG)" click @click="saveQr"></set-row>
-          <set-row icon="file" title="حفظ ملف البطاقة (.qsid)" click @click="saveCard"></set-row>
+          <set-row icon="file" title="حفظ ملف البطاقة (.qsid)" sub="على فلاشة، أو لإرساله بالبلوتوث أو أي تطبيق" click @click="saveCard"></set-row>
           <set-row icon="copy" title="نسخ نص البطاقة" click @click="C.copyText(card)"></set-row>
           <set-row icon="edit" title="تغيير الاسم" click @click="rename"></set-row>
           <set-row icon="trash" title="حذف هويتي من هذا الحاسوب" danger click @click="remove"></set-row>

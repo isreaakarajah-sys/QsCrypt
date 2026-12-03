@@ -18,8 +18,9 @@ import { Contacts, Identity, Link } from './screens/contacts.js';
 import { Tools, QscEncrypt, QscOpen, Stego, Messages, Bench, BackupView, VaultTools } from './screens/tools.js';
 import { Calculator } from './screens/calc.js';
 import { Camera } from './screens/camera.js';
+import { CardView, ReplyView, QrImg } from './screens/card.js';
 
-const VIEWS = { Unlock, Vault, Viewer, NewVolume, AttemptsLog, LockSettings, About, Identity, Link, QscEncrypt, QscOpen, Stego, Messages, Bench, BackupView, VaultTools, Camera };
+const VIEWS = { Unlock, Vault, Viewer, NewVolume, AttemptsLog, LockSettings, About, Identity, Link, QscEncrypt, QscOpen, Stego, Messages, Bench, BackupView, VaultTools, Camera, Card: CardView, Reply: ReplyView };
 const TABS = { home: Home, drives: Drives, contacts: Contacts, tools: Tools, settings: Settings };
 const RAIL = [
   ['home', 'vault', 'خزناتي'],
@@ -213,7 +214,7 @@ async function boot() {
   if (S.info.fonts) await loadFonts();
 
   const app = createApp(Root);
-  for (const [k, v] of Object.entries({ QsSwitch, SetRow, QsField, QsChips, QsSelect, QsProgress, PinPad, PatternPad, QsStrength, Keyfiles })) app.component(k, v);
+  for (const [k, v] of Object.entries({ QsSwitch, SetRow, QsField, QsChips, QsSelect, QsProgress, PinPad, PatternPad, QsStrength, Keyfiles, QrImg })) app.component(k, v);
   app.config.errorHandler = (err) => { console.error(err); C.fail('خطأ في الواجهة: ' + (err && err.message ? err.message : err)); };
   app.mount('#app');
   if (window.__PREVIEW_FONTS !== undefined) window.__qs = { S, C };

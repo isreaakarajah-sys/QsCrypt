@@ -321,7 +321,7 @@ fun ReplyDialog(card: JSONObject, onSaved: (Contact) -> Unit, onDismiss: () -> U
     DisposableEffect(Unit) { onDispose { key?.fill(0) } }
     var name by remember { mutableStateOf(card.optString("name").ifEmpty { if (link) "حاسوبي" else "" }) }
     var error by remember { mutableStateOf<String?>(null) }
-    Dialog(onDismissRequest = {}, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(Modifier.fillMaxSize().background(Qs.base).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
             Gap(12.dp)
             TopBar(if (link) "ربط جهاز" else "إضافة صديق", onBack = onDismiss)
