@@ -14,6 +14,7 @@ export function newProtection() {
     duress: false, duressPassword: '', recovery: false, sign: false,
     recipients: [], includeMe: true, friendsReadOnly: false,
     device: false, viewOnly: false, watermark: false, watermarkText: '', logOpens: false,
+    pad: false, opens: false, opensN: '3',
   });
 }
 
@@ -36,6 +37,7 @@ export function policyOf(p) {
     o.watermark = (p.watermarkText || '').trim() || names || 'نسخة خاصة';
   }
   if (p.logOpens) o.logOpens = true;
+  if (p.opens && !p.openOnce) o.maxOpens = Math.min(1000, Math.max(1, parseInt(p.opensN, 10) || 3));
   return o;
 }
 
@@ -139,10 +141,13 @@ export function summary(p) {
   if (p.viewOnly) out.push('عرض فقط');
   if (p.watermark) out.push('علامة مائية');
   if (p.logOpens) out.push('سجل فتح');
+  if (p.pad) out.push('الحجم مخفي');
+  if (p.opens && !p.openOnce) out.push(`يُتلف بعد ${p.opensN} مرات فتح`);
   return out;
 }
 
 const RISKS = {
+  opens: ['عدد مرات فتح محدد', 'بعد آخر مرة يُتلف الملف نهائياً على الجهاز الذي فُتح عليه.'],
   device: ['مربوط بهذا الجهاز', 'لن يُفتح على أي جهاز آخر أبداً، ولا على هذا الحاسوب نفسه بعد إعادة تثبيت ويندوز. فعّله فقط لما يبقى هنا.'],
   offlineOnly: ['لا يُفتح مع اتصال بالإنترنت', 'لا يُفتح الملف والجهاز متصل بشبكة. ومع الإتلاف يُتلف نهائياً إن حاول أحد فتحه وهو متصل.'],
   expiry: ['صلاحية محددة', 'بعد المدة لا يُفتح الملف أبداً، حتى بكلمة المرور الصحيحة.'],
@@ -194,6 +199,10 @@ export const ProtectionEditor = {
     <set-row icon="eye" title="عرض فقط" sub="يُعرض داخل QsCrypt دون حفظ نسخة غير مشفّرة، ومع منع لقطة الشاشة" :model-value="props.p.viewOnly" @update:model-value="props.p.viewOnly = $event"></set-row>
     <set-row icon="edit" title="علامة مائية باسم المستلم" :sub="props.p.watermark ? 'يظهر الاسم فوق المحتوى أثناء العرض' : 'يردع تصوير الشاشة بالجوال'" :model-value="props.p.watermark" @update:model-value="props.p.watermark = $event">
       <template #below><qs-field v-if="props.p.watermark" v-model="props.p.watermarkText" :placeholder="props.p.recipients.filter(c => !c.mine).map(c => c.name).join('، ') || 'الاسم الظاهر'" style="margin-top:8px" @click.stop></qs-field></template>
+    </set-row>
+    <set-row v-if="props.file" icon="hide" title="إخفاء الحجم الحقيقي" sub="يُحشى الملف المشفّر فلا يدل حجمه على حجم المحتوى" :model-value="props.p.pad" @update:model-value="props.p.pad = $event"></set-row>
+    <set-row v-if="!props.p.openOnce" icon="eye" title="عدد مرات فتح محدد" :sub="props.p.opens ? 'يُتلف بعد ' + props.p.opensN + ' مرات فتح على الجهاز الواحد' : 'يُتلف بعد عدد تختاره من مرات الفتح'" :model-value="props.p.opens" @update:model-value="toggle('opens')">
+      <template #below><div v-if="props.p.opens" style="display:flex;gap:8px;align-items:center;margin-top:8px" @click.stop><qs-field v-model="props.p.opensN" mono style="width:90px;height:34px" inputmode="numeric"></qs-field><span class="t-small">مرات</span></div></template>
     </set-row>
     <set-row v-if="!props.file" icon="log" title="سجل فتح داخل الحاوية" sub="يُسجَّل وقت كل فتح والجهاز داخل الحاوية نفسها" :model-value="props.p.logOpens" @update:model-value="props.p.logOpens = $event"></set-row>
     <set-row icon="wifioff" title="لا يُفتح مع إنترنت" sub="للحالات الحساسة جداً" :model-value="props.p.offlineOnly" @update:model-value="toggle('offlineOnly')"></set-row>

@@ -282,6 +282,7 @@ fn policy_json(h: &Header) -> String {
         .bool("deviceBound", p.device.is_some())
         .bool("viewOnly", p.view_only)
         .bool("logOpens", p.log_opens)
+        .uint("maxOpens", p.max_opens.unwrap_or(0) as u64)
         .str("watermark", p.watermark.as_deref().unwrap_or(""));
     if let Some(a) = p.offline_only {
         o = o.str("offlineOnly", action_str(a));
@@ -315,6 +316,7 @@ fn parse_policy(v: &Value) -> Policy {
         view_only: v.get("viewOnly").bool_or(false),
         watermark: Some(v.get("watermark").str_or("").trim().to_string()).filter(|w| !w.is_empty()),
         log_opens: v.get("logOpens").bool_or(false),
+        max_opens: v.get("maxOpens").as_i64().filter(|n| (1..=65535).contains(n)).map(|n| n as u16),
     }
 }
 
@@ -876,7 +878,9 @@ fn qsc_encrypt(c: &Call, progress: &mut dyn FnMut(u64, u64) -> bool) -> Result<S
         params: Params::default(),
     };
     let meta = Meta { name: a.get("name").str_or("file").to_string(), modified: a.get("mtime").i64_or(0), size: a.get("size").u64_or(0) };
-    let id = qsc2::encrypt(backend(), &o, &meta, a.get("now").i64_or(now_unix()), &mut input, &mut output, progress)?;
+    // Hiding the true size: zeros inside the encryption, up to the next step of a scale.
+    let pad = if a.get("pad").bool_or(false) { qsc2::padded_size(meta.size) - meta.size } else { 0 };
+    let id = qsc2::encrypt_padded(backend(), &o, &meta, a.get("now").i64_or(now_unix()), &mut input, pad, &mut output, progress)?;
     output.flush()?;
     let _ = output.get_ref().sync_all();
     let mut out = Obj::new().bool("ok", true).str("fileId", &hex(&id));
@@ -1073,6 +1077,34 @@ mod tests {
 
     fn s(b: &[u8]) -> Secret {
         Secret::from_slice(b)
+    }
+
+    #[test]
+    fn padded_files_hide_their_size() {
+        for (n, signed) in [(13usize, false), (70_000, true), (3_000_000, false)] {
+            let (pa, pb, pc) = (tmp(&format!("pad{n}.bin")), tmp(&format!("pad{n}.qsc")), tmp(&format!("pad{n}.out")));
+            let data: Vec<u8> = (0..n).map(|i| (i * 31 % 251) as u8).collect();
+            std::fs::write(&pa, &data).unwrap();
+            let sender = call_bytes("id.generate", "{\"name\":\"S\"}", &[], &[]).unwrap();
+            let blobs = [s(b"pw"), s(&sender)];
+            let (fa, fb) = (File::open(&pa).unwrap(), File::options().read(true).write(true).create(true).truncate(true).open(&pb).unwrap());
+            let sign = if signed { r#","sign":true,"identity":1"# } else { "" };
+            let r = call("qsc.encrypt", &format!(r#"{{"in":0,"out":1,"size":{n},"name":"x","password":0,"pad":true{sign}}}"#), &blobs, &[fa.as_raw_fd(), fb.as_raw_fd()], &mut |_, _| true);
+            assert!(r.contains("\"ok\":true"), "{r}");
+            let len = std::fs::metadata(&pb).unwrap().len();
+            assert!(len >= qscrypt_core::qsc2::padded_size(n as u64), "{len}");
+            let (fb, fc) = (File::open(&pb).unwrap(), File::options().read(true).write(true).create(true).truncate(true).open(&pc).unwrap());
+            let r = call("qsc.decrypt", r#"{"in":0,"out":1,"password":0}"#, &blobs, &[fb.as_raw_fd(), fc.as_raw_fd()], &mut |_, _| true);
+            assert!(r.contains("\"ok\":true") && r.contains(&format!("\"size\":{n}")), "{r}");
+            if signed {
+                assert!(r.contains("\"signatureValid\":true"), "{r}");
+            }
+            assert_eq!(std::fs::read(&pc).unwrap(), data);
+            for p in [pa, pb, pc] {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+        assert_eq!(qscrypt_core::qsc2::padded_size(3_000_000), 3_145_728);
     }
 
     #[test]

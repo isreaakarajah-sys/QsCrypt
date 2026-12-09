@@ -32,6 +32,11 @@ export async function addSession(handle, props, extra = {}) {
   }
   const pol = C.sessionPolicy(s);
   if (pol.viewOnly) C.updateScreenProtection();
+  // Its last allowed opening: usable now, destroyed when it is locked.
+  if (props.path && !props.usb && !props.inside && C.countOpening({ ...pol, fileId: pol.fileId })) {
+    s.destroyOnClose = props.path;
+    C.toast('هذه آخر مرة تُفتح فيها الحاوية؛ تُتلف عند إقفالها.', 'error');
+  }
   if (pol.logOpens && !s.info.readOnly) logOpening(s).catch(() => {});
   return s;
 }
@@ -140,7 +145,11 @@ export const Unlock = {
         const r = await c.run();
         if (!r.ok) {
           err.value = r.code === 'host' ? r.message : r.error;
-          if (r.code === 'wrong_password' || r.code === 'duress') C.logAttempt('vault', props.title || '');
+          if (r.code === 'policy') err.value = C.policyText(r.json.reason);
+          if (r.code === 'wrong_password' || r.code === 'duress') {
+            C.logAttempt('vault', props.title || '');
+            if (props.path && !props.usb && !props.inside && (await C.countFailure(props.path, r.json.policy))) { C.back(); return; }
+          }
           return;
         }
         const roNow = r.ro && r.ro.length > 0;

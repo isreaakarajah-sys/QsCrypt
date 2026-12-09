@@ -530,6 +530,47 @@ export async function refreshInfo(s) {
   } catch { /* closed */ }
 }
 
+// ------------------------------------------------------------------ self-destruct
+
+/** Counters this device keeps per protected file (by its id): openings and wrong passwords. */
+function fileCounts(id) {
+  S.global.fileCounts = S.global.fileCounts || {};
+  return (S.global.fileCounts[id] = S.global.fileCounts[id] || { opens: 0, fails: 0 });
+}
+
+/** Overwrites a QsCrypt file's or container's header: nothing in it can be opened again. */
+export async function destroyFile(path, why = '') {
+  try {
+    const r = await new Call('qsc.destroy').file('fd', path, 'rw').run();
+    if (r.ok) { toast(why || 'أُتلف الملف حسب سياسته', 'ok'); return true; }
+  } catch { /* read-only medium */ }
+  fail('تعذّر إتلاف الملف (للقراءة فقط؟).');
+  return false;
+}
+
+/** After a wrong password on a file with "destroy after N attempts": true if it was destroyed. */
+export async function countFailure(path, policy) {
+  if (!policy || !policy.fileId || !policy.maxAttempts) return false;
+  const c = fileCounts(policy.fileId);
+  c.fails += 1; saveGlobal();
+  if (c.fails >= policy.maxAttempts && policy.attemptsAction !== 'refuse') return destroyFile(path, `أُتلف الملف بعد ${policy.maxAttempts} محاولات خاطئة`);
+  return false;
+}
+
+/** After a successful opening: true if the file must now be destroyed (open once / N openings). */
+export function countOpening(policy) {
+  if (!policy || !policy.fileId) return false;
+  const c = fileCounts(policy.fileId);
+  c.fails = 0; c.opens += 1; saveGlobal();
+  const max = policy.openOnce ? 1 : policy.maxOpens || 0;
+  return max > 0 && c.opens >= max;
+}
+
+/** The engine said the policy destroys this file (expired, online...). */
+export async function policyDestroy(path, r) {
+  if (r && r.code === 'policy' && r.json && r.json.action === 'destroy') await destroyFile(path, 'أُتلف الملف حسب سياسته');
+}
+
 /** The protection policy of an open vault (QsCrypt containers). */
 export function sessionPolicy(s) { return (s && s.info && s.info.extra && s.info.extra.policy) || {}; }
 export const isViewOnly = (s) => !!sessionPolicy(s).viewOnly;
@@ -549,6 +590,7 @@ export async function closeSession(s, { quiet = false } = {}) {
   const i = S.sessions.indexOf(s);
   if (i >= 0) S.sessions.splice(i, 1);
   if (isViewOnly(s)) updateScreenProtection();
+  if (s.destroyOnClose) await destroyFile(s.destroyOnClose, 'أُتلفت الحاوية: كانت تلك آخر مرة تُفتح فيها.');
   S.stack = S.stack.filter((v) => !(v.props && v.props.handle === s.handle));
   if (!quiet) toast(`أُقفلت «${s.title}»`);
 }

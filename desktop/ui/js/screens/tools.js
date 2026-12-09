@@ -100,7 +100,7 @@ export const QscEncrypt = {
           const out = await invoke('fs_free_name', { dir, name: f.name + '.qsc' });
           job.base = done; job.detail = f.name;
           const c = new C.Call('qsc.encrypt').put('size', f.size).put('name', f.name).put('mtime', f.mtime || Math.floor(Date.now() / 1000)).put('now', Math.floor(Date.now() / 1000))
-            .put('policy', policy).put('recipients', cards).blob('password', password ? C.utf8(password) : null).blob('recoveryKey', key ? C.utf8(key) : null)
+            .put('policy', policy).put('pad', !!prot.pad).put('recipients', cards).blob('password', password ? C.utf8(password) : null).blob('recoveryKey', key ? C.utf8(key) : null)
             .file('in', f.path, 'r').file('out', out, 'new');
           if (duress) c.blob('duress', C.utf8(duress));
           if (identity) c.put('sign', true).blob('identity', identity.slice());
@@ -180,7 +180,8 @@ export const QscOpen = {
       try {
         const r = await (await unlockCall('qsc.decrypt')).file('in', props.path, 'r').run();
         if (!r.ok) {
-          if (r.code === 'wrong_password' || r.code === 'duress') C.logAttempt('file', C.baseName(props.path));
+          if (r.code === 'wrong_password' || r.code === 'duress') { C.logAttempt('file', C.baseName(props.path)); if (await C.countFailure(props.path, r.json.policy)) { C.back(); return; } }
+          await C.policyDestroy(props.path, r);
           err.value = r.code === 'policy' ? C.policyText(r.json.reason) : r.error;
           return;
         }
@@ -188,6 +189,8 @@ export const QscOpen = {
         if (!bytes) { err.value = 'تعذّر عرض الملف (أكبر من 256MB؟).'; return; }
         pw.value = '';
         showSecure({ name: r.json.name || C.baseName(props.path).replace(/\.qsc$/i, ''), bytes, watermark: (r.json.policy && r.json.policy.watermark) || '', signature: sigLine(r.json.signer, r.json.signatureValid) });
+        // Shown from memory: the file can go now if this was its last opening.
+        if (C.countOpening(r.json.policy)) await C.destroyFile(props.path, 'كانت هذه آخر مرة يُفتح فيها الملف، فأُتلف.');
       } finally { busy.value = false; }
     }
     async function open() {
@@ -205,19 +208,22 @@ export const QscOpen = {
         const r = await c.run({ job: job.id });
         if (!r.ok) {
           invoke('fs_remove', { path: tmp }).catch(() => {});
-          if (r.code === 'wrong_password' || r.code === 'duress') C.logAttempt('file', C.baseName(props.path));
+          if (r.code === 'wrong_password' || r.code === 'duress') { C.logAttempt('file', C.baseName(props.path)); if (await C.countFailure(props.path, r.json.policy)) return { gone: true }; }
+          await C.policyDestroy(props.path, r);
           if (r.code === 'view_only') return { viewOnly: true };
           const e = new Error(r.code === 'policy' ? C.policyText(r.json.reason) : r.error); e.text = e.message; e.code = r.code; throw e;
         }
         const final = await invoke('fs_free_name', { dir, name: r.json.name || 'ملف' });
         await invoke('fs_rename', { from: tmp, to: final });
         job.done = job.total;
+        if (C.countOpening(r.json.policy)) await C.destroyFile(props.path, 'كانت هذه آخر مرة يُفتح فيها الملف، فأُتلف الأصل المشفّر.');
         return { dest: final, signed: r.json.signer, valid: r.json.signatureValid };
       }, { kind: 'export' });
       const res = await job.promise;
       busy.value = false;
       if (job.state === 'failed') { err.value = job.error; S.jobs.splice(S.jobs.indexOf(job), 1); return; }
       if (res && res.viewOnly) { S.jobs.splice(S.jobs.indexOf(job), 1); view(); return; }
+      if (res && res.gone) { S.jobs.splice(S.jobs.indexOf(job), 1); C.back(); return; }
       if (res) {
         pw.value = '';
         const who = sigLine(res.signed, res.valid);
@@ -241,6 +247,7 @@ export const QscOpen = {
       if (p.deviceBound) out.push('مربوط بجهاز واحد');
       if (p.viewOnly) out.push('عرض فقط');
       if (p.watermark) out.push('علامة مائية');
+      if (p.maxOpens) out.push(`يُتلف بعد ${p.maxOpens} مرات فتح`);
       return out;
     });
     return { props, info, mode, pw, err, busy, hasId, isContainer, open, facts, pol, C };

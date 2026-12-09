@@ -5,7 +5,9 @@
 //! ```text
 //! 0    8   "QSCRYPT\0"
 //! 8    2   version (2)
-//! 10   2   flags: bit 0 signed, bit 1 container (see qvol)
+//! 10   2   flags: bit 0 signed, bit 1 container (see qvol), bit 2 padded
+//!           (the data is followed by zeros, so the file's size does not
+//!           tell the content's size; the true size is in the meta block)
 //! 12   4   header length H, including the trailing MAC
 //! 16   1   KDF id (1 = Argon2id v1.3)  17 1 lanes  18 2 reserved
 //! 20   4   Argon2 memory (KiB)         24 4 passes
@@ -50,6 +52,7 @@ pub const MAGIC: [u8; 8] = *b"QSCRYPT\0";
 pub const VERSION: u16 = 2;
 pub const FLAG_SIGNED: u16 = 1;
 pub const FLAG_CONTAINER: u16 = 2;
+pub const FLAG_PADDED: u16 = 4;
 const FIXED: usize = 116;
 const MAC_LEN: usize = 32;
 const TAG_LEN: usize = 16;
@@ -119,6 +122,9 @@ pub struct Policy {
     pub watermark: Option<String>,
     /// Containers: the app records each opening in a log inside the container.
     pub log_opens: bool,
+    /// Destroyed after this many successful openings (counted by the app on
+    /// each device; 1 is the same as open_once).
+    pub max_opens: Option<u16>,
 }
 
 impl Policy {
@@ -162,6 +168,9 @@ impl Policy {
         if self.log_opens {
             tlv(0x0A, &[]);
         }
+        if let Some(n) = self.max_opens {
+            tlv(0x0B, &n.to_le_bytes());
+        }
         out
     }
 
@@ -187,6 +196,7 @@ impl Policy {
                 (0x08, 0) => p.view_only = true,
                 (0x09, _) => p.watermark = Some(String::from_utf8_lossy(v).into_owned()),
                 (0x0A, 0) => p.log_opens = true,
+                (0x0B, 2) => p.max_opens = Some(u16::from_le_bytes([v[0], v[1]]).max(1)),
                 // Unknown policies from a newer version: refuse rather than ignore.
                 _ if tag & 0x80 == 0 => return Err(Error::unsupported("a policy from a newer QsCrypt version")),
                 _ => {}
@@ -742,15 +752,47 @@ pub fn encrypt(
     output: &mut dyn Write,
     progress: &mut dyn FnMut(u64, u64) -> bool,
 ) -> Result<[u8; 16]> {
+    encrypt_padded(backend, opts, meta, created, input, 0, output, progress)
+}
+
+/// The size a file of `size` bytes is padded to: the next step of a scale
+/// (64 KiB, then powers of two up to 1 MiB, then multiples of 1/16 of the
+/// next power of two), so files of close sizes look alike.
+pub fn padded_size(size: u64) -> u64 {
+    if size <= 64 << 10 {
+        return 64 << 10;
+    }
+    if size <= 1 << 20 {
+        return size.next_power_of_two();
+    }
+    let step = size.next_power_of_two() / 16;
+    size.div_ceil(step) * step
+}
+
+/// [encrypt], followed by `pad` zero bytes inside the encryption.
+#[allow(clippy::too_many_arguments)]
+pub fn encrypt_padded(
+    backend: &dyn Backend,
+    opts: &Options,
+    meta: &Meta,
+    created: i64,
+    input: &mut dyn Read,
+    pad: u64,
+    output: &mut dyn Write,
+    progress: &mut dyn FnMut(u64, u64) -> bool,
+) -> Result<[u8; 16]> {
+    let mut zeros = std::io::repeat(0).take(pad);
+    let mut chained = input.chain(&mut zeros);
+    let input: &mut dyn Read = &mut chained;
     let chunk = opts.params.chunk_size;
     if !(MIN_CHUNK..=MAX_CHUNK).contains(&chunk) {
         return Err(Error::invalid("bad chunk size"));
     }
     let meta_bytes = meta_block(meta)?;
     let sig_len = if opts.signer.is_some() { SIG_BLOCK as u64 } else { 0 };
-    let body_len = meta_bytes.len() as u64 + meta.size;
+    let body_len = meta_bytes.len() as u64 + meta.size + pad;
     let stream_len = body_len + sig_len;
-    let flags = if opts.signer.is_some() { FLAG_SIGNED } else { 0 };
+    let flags = if opts.signer.is_some() { FLAG_SIGNED } else { 0 } | if pad > 0 { FLAG_PADDED } else { 0 };
     let (h, fk, file_id) = build_header(backend, opts, flags, chunk, stream_len, created)?;
     let keys = schedule(backend, &fk, &file_id)?;
     output.write_all(&h)?;
@@ -877,7 +919,8 @@ pub fn decrypt(
                             return Err(Error::corrupt("bad metadata block"));
                         }
                         let size = le64(m, 10 + nlen);
-                        if (4 + mlen) as u64 + size != body_len {
+                        let fits = if h.flags & FLAG_PADDED != 0 { (4 + mlen) as u64 + size <= body_len } else { (4 + mlen) as u64 + size == body_len };
+                        if !fits {
                             return Err(Error::corrupt("size mismatch"));
                         }
                         meta_len = 4 + mlen;
@@ -895,6 +938,9 @@ pub fn decrypt(
             }
         }
         if let Some(out) = output.as_deref_mut() {
+            // Padding (after the true size) is checked like the rest, never written.
+            let left = meta.as_ref().map_or(0, |m| m.size.saturating_sub(written)) as usize;
+            let body = &body[..body.len().min(left)];
             if !body.is_empty() {
                 out.write_all(body)?;
                 written += body.len() as u64;
@@ -1052,7 +1098,7 @@ mod tests {
     fn policies_are_authenticated_and_evaluated() {
         let b = RefBackend::with_fakes();
         let mut o = opts(Some(b"pw"));
-        o.policy = Policy { offline_only: Some(Action::Destroy), expires: Some((1_780_000_000, Action::Refuse)), open_once: true, max_attempts: Some((3, Action::Destroy)), auto_open: true, friends_read_only: true, device: None, view_only: true, watermark: Some("لسامي".into()), log_opens: true };
+        o.policy = Policy { offline_only: Some(Action::Destroy), expires: Some((1_780_000_000, Action::Refuse)), open_once: true, max_attempts: Some((3, Action::Destroy)), auto_open: true, friends_read_only: true, device: None, view_only: true, watermark: Some("لسامي".into()), log_opens: true, max_opens: Some(3) };
         let f = enc(&o, b"x");
         let h = read_header(&mut &f[..]).unwrap();
         assert_eq!(h.policy, o.policy);
