@@ -126,6 +126,35 @@ pub fn unprotect(data: &[u8]) -> Option<Vec<u8>> {
     Some(v)
 }
 
+// ---------------------------------------------------------------- this device
+
+const HKLM: Hkey = 0x8000_0002u32 as i32 as isize;
+/// KEY_READ | KEY_WOW64_64KEY: the real key, also from a 32-bit build.
+const KEY_READ64: u32 = 0x20019 | 0x0100;
+
+/// Windows' own id of this installation (HKLM\SOFTWARE\Microsoft\Cryptography\MachineGuid).
+pub fn machine_guid() -> Option<String> {
+    let path = wide("SOFTWARE\\Microsoft\\Cryptography");
+    let name = wide("MachineGuid");
+    let mut k: Hkey = 0;
+    // SAFETY: valid strings and out pointer; the key is closed by `Key`.
+    if unsafe { RegOpenKeyExW(HKLM, path.as_ptr(), 0, KEY_READ64, &mut k) } != 0 {
+        return None;
+    }
+    let key = Key(k);
+    let mut buf = vec![0u16; 128];
+    let mut len = (buf.len() * 2) as u32;
+    let mut kind = 0u32;
+    // SAFETY: the buffer is `len` bytes long.
+    let r = unsafe { RegQueryValueExW(key.0, name.as_ptr(), null_mut(), &mut kind, buf.as_mut_ptr() as *mut u8, &mut len) };
+    if r != 0 || kind != REG_SZ {
+        return None;
+    }
+    let n = (len as usize / 2).min(buf.len());
+    let s = String::from_utf16_lossy(&buf[..n]).trim_end_matches('\0').trim().to_string();
+    (!s.is_empty()).then_some(s)
+}
+
 // ---------------------------------------------------------------- elevation
 
 pub fn is_elevated() -> bool {

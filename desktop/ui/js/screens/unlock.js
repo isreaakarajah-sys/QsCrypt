@@ -30,11 +30,34 @@ export async function addSession(handle, props, extra = {}) {
   if (!props.inside) {
     C.rememberContainer({ key, kind: props.usb ? 'usb' : 'file', path: props.path || '', name: s.title, size: props.size || 0, format: s.info.format, ea: s.info.ea, fs: s.info.fs, where: props.usb ? props.usb.where : '', carrier: !!props.carrier });
   }
+  const pol = C.sessionPolicy(s);
+  if (pol.viewOnly) C.updateScreenProtection();
+  if (pol.logOpens && !s.info.readOnly) logOpening(s).catch(() => {});
   return s;
 }
 
+/** The open log inside the container (its owner asked for one). */
+const LOG_PATH = '/.QsCrypt/سجل الفتح.txt';
+async function logOpening(s) {
+  const r = C.parseJson(await invoke('vault_mkdir', { handle: s.handle, path: '/.QsCrypt' }));
+  void r;
+  let old = '';
+  try { const b = await new C.Call('volume.readRange').put('handle', s.handle).put('path', LOG_PATH).put('offset', 0).put('len', 1 << 20).bytes(); if (b) old = new TextDecoder().decode(b); } catch { /* first time */ }
+  const line = `${new Date().toISOString().replace('T', ' ').slice(0, 19)} · ${S.info.computer || 'هذا الحاسوب'}${S.deviceId ? ' · ' + S.deviceId.slice(0, 8) : ''}\n`;
+  const lines = (old + line).split('\n').filter(Boolean).slice(-500).join('\n') + '\n';
+  await new C.Call('fs.put').put('handle', s.handle).put('path', LOG_PATH).put('overwrite', true).blob('data', C.utf8(lines)).run();
+}
+
+/** The log's lines, newest first (empty when there is none). */
+export async function openLog(handle) {
+  try {
+    const b = await new C.Call('volume.readRange').put('handle', handle).put('path', LOG_PATH).put('offset', 0).put('len', 1 << 20).bytes();
+    return b ? new TextDecoder().decode(b).split('\n').filter(Boolean).reverse() : [];
+  } catch { return []; }
+}
+
 export const Unlock = {
-  props: { path: String, title: String, usb: Object, inside: Object, size: Number },
+  props: { path: String, title: String, usb: Object, inside: Object, size: Number, carrier: Object },
   setup(props) {
     const kind = ref(''); // encrypted | bitlocker | qscrypt | fat | exfat | ntfs | empty | unknown
     const size = ref(props.size || 0);

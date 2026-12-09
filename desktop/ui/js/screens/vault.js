@@ -127,6 +127,7 @@ async function vaultWalk(handle, path, out = [], base = path) {
 
 /** Saves files / folders of a vault into a folder of this PC. */
 export function exportItems(s, dir, items, target) {
+  if (C.isViewOnly(s)) { C.fail('هذه الخزنة «عرض فقط»: لا يُحفظ منها شيء خارجها.'); return null; }
   const title = items.length === 1 ? `حفظ «${items[0].name}»` : `حفظ ${C.count(items.length, ['عنصر', 'عنصرين', 'عناصر', 'عنصراً'])}`;
   return C.startJob(title, async (job) => {
     const plan = [];
@@ -208,6 +209,7 @@ export function pasteInto(clip, s, destDir) {
 
 /** Opens the vault as a drive letter (Dokany), then in Explorer. */
 export async function mountSession(s) {
+  if (C.isViewOnly(s)) { C.fail('هذه الخزنة «عرض فقط»: لا تُركَّب كقرص.'); return; }
   if (s.mount) { invoke('mount_open', { handle: s.handle }); return; }
   const st = await invoke('mount_status');
   if (!st.available) {
@@ -367,11 +369,17 @@ export const Vault = {
     }
     // Adding in one step: the files dialog opens straight away (a folder has its own button).
     const addOne = addFiles;
+    const showLog = async () => {
+      const { openLog } = await import('./unlock.js');
+      const lines = await openLog(props.handle);
+      C.inform('سجل الفتح', lines.length ? lines.slice(0, 40).join('\n') : 'لا يوجد سجل بعد.');
+    };
     async function addFolder() {
       const got = await C.pickFolder('اختر مجلداً لإضافته إلى الخزنة');
       if (got) importInto(s.value, path.value, [got]);
     }
     async function saveOne(e) {
+      if (C.isViewOnly(s.value)) { C.fail('هذه الخزنة «عرض فقط»: لا يُحفظ منها شيء خارجها.'); return; }
       if (e.dir) { const d = await C.pickFolder('اختر مكان الحفظ'); if (d) exportItems(s.value, path.value, [e], d); return; }
       const dest = await C.saveAs({ defaultPath: e.name, title: 'حفظ نسخة غير مشفّرة' });
       if (!dest) return;
@@ -414,6 +422,7 @@ export const Vault = {
       load();
     }
     const copy = (op) => {
+      if (C.isViewOnly(s.value)) { C.fail('هذه الخزنة «عرض فقط»: لا يُنسخ منها شيء خارجها.'); return; }
       const list = items();
       if (!list.length) return;
       S.clip = { op, handle: props.handle, dir: path.value, items: list.map((e) => ({ name: e.name, dir: e.dir, size: e.size })) };
@@ -491,7 +500,7 @@ export const Vault = {
       return [i.format, i.ea, i.prf, i.fs].filter(Boolean).join(' · ');
     });
     const childCount = (e) => '';
-    return { S, s, path, entries, loading, err, sel, sorted, crumbs, cd, up, click, openItem, addFiles, addFolder, addOne, imports, incoming, jobLine, saveSelected, newFolder, rename, remove, copy, paste, query, search, searching, found,
+    return { S, s, path, entries, loading, err, sel, sorted, crumbs, cd, up, click, openItem, addFiles, addFolder, addOne, imports, incoming, jobLine, showLog, saveSelected, newFolder, rename, remove, copy, paste, query, search, searching, found,
       rowMenu, moreMenu, items, used, pct, fmtLine, C, childCount, mountSession, unmountSession, full,
       addMenu: (ev) => openMenu(ev, [{ label: 'ملفات…', icon: 'file', action: addFiles }, { label: 'مجلد كامل…', icon: 'folder', action: addFolder }, !S.info.elevated ? null : { label: 'السحب والإفلات لا يعمل والبرنامج يعمل كمدير', icon: 'info', disabled: true }]),
       clearSearch: () => { query.value = ''; found.value = null; } };
@@ -516,8 +525,10 @@ export const Vault = {
       <div class="nm">{{ s.title }} <span v-if="s.info.readOnly" class="tag outline">للقراءة فقط</span> <span v-if="s.info.hidden" class="tag mint">مخفية</span> <span v-if="s.info.protected" class="tag mint">المخفي محمي</span></div>
       <div class="t-mono">{{ fmtLine }}</div>
     </div>
+    <span v-if="C.isViewOnly(s)" class="tag outline" title="لا حفظ ولا نسخ ولا تركيب، ولقطات الشاشة تظهر سوداء"><i class="ic s14 i-eye"></i> عرض فقط</span>
     <button v-if="s.mount" class="btn secondary sm" :class="{ 'drive-busy': s.mountBusy }" @click="mountSession(s)" :title="s.mountBusy ? 'القرص مشغول: QsCrypt يعمل على الخزنة الآن، والمستكشف ينتظر انتهاءه' : 'فتح في المستكشف'"><i class="ic i-hdd"></i>{{ s.mount }}<span v-if="s.mountBusy" class="busy-dot">مشغول</span></button>
-    <button v-else class="btn ghost sm" @click="mountSession(s)"><i class="ic i-hdd"></i>ركّب كقرص</button>
+    <button v-else-if="!C.isViewOnly(s)" class="btn ghost sm" @click="mountSession(s)"><i class="ic i-hdd"></i>ركّب كقرص</button>
+    <button v-if="C.sessionPolicy(s).logOpens" class="btn ghost sm" @click="showLog"><i class="ic i-log"></i>سجل الفتح</button>
     <div style="text-align:left">
       <div class="usage"><i :style="{width: pct + '%'}"></i></div>
       <div class="t-small" style="margin-top:4px">{{ C.size(s.info.free || 0) }} متاحة من {{ C.size(s.info.total || 0) }}</div>
@@ -557,8 +568,8 @@ export const Vault = {
   </div>
   <div v-if="sel.size" class="selbar">
     <span class="cnt">{{ sel.size === 1 ? 'عنصر محدد' : sel.size + ' محددة' }}</span>
-    <button class="btn ghost sm" @click="saveSelected"><i class="ic i-download"></i>حفظ على الحاسوب</button>
-    <button class="btn ghost sm" @click="copy('copy')"><i class="ic i-copy"></i>نسخ</button>
+    <button v-if="!C.isViewOnly(s)" class="btn ghost sm" @click="saveSelected"><i class="ic i-download"></i>حفظ على الحاسوب</button>
+    <button v-if="!C.isViewOnly(s)" class="btn ghost sm" @click="copy('copy')"><i class="ic i-copy"></i>نسخ</button>
     <button v-if="!s.info.readOnly" class="btn ghost sm" @click="copy('cut')"><i class="ic i-cut"></i>قص</button>
     <button v-if="!s.info.readOnly && sel.size === 1" class="btn ghost sm" @click="rename(items()[0])"><i class="ic i-edit"></i>إعادة تسمية</button>
     <button v-if="!s.info.readOnly" class="btn ghost sm" style="color:var(--coral)" @click="remove(items())"><i class="ic i-trash"></i>حذف</button>

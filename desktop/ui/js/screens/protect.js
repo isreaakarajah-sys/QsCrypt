@@ -13,6 +13,7 @@ export function newProtection() {
     openOnce: false, attempts: false, attemptsN: '5', autoOpen: false,
     duress: false, duressPassword: '', recovery: false, sign: false,
     recipients: [], includeMe: true, friendsReadOnly: false,
+    device: false, viewOnly: false, watermark: false, watermarkText: '', logOpens: false,
   });
 }
 
@@ -28,6 +29,13 @@ export function policyOf(p) {
   if (p.attempts) { o.maxAttempts = Math.min(50, Math.max(1, parseInt(p.attemptsN, 10) || 5)); o.attemptsAction = 'destroy'; }
   if (p.autoOpen) o.autoOpen = true;
   if (p.friendsReadOnly && p.recipients.length) o.friendsReadOnly = true;
+  if (p.device && S.deviceId) o.device = S.deviceId;
+  if (p.viewOnly) o.viewOnly = true;
+  if (p.watermark) {
+    const names = p.recipients.filter((c) => !c.mine).map((c) => c.name).join('، ');
+    o.watermark = (p.watermarkText || '').trim() || names || 'نسخة خاصة';
+  }
+  if (p.logOpens) o.logOpens = true;
   return o;
 }
 
@@ -127,10 +135,15 @@ export function summary(p) {
   if (p.sign) out.push('موقّع باسمك');
   if (p.autoOpen) out.push('فتح تلقائي');
   if (p.friendsReadOnly && p.recipients.length) out.push('الأصدقاء: قراءة فقط');
+  if (p.device) out.push('مربوط بهذا الجهاز');
+  if (p.viewOnly) out.push('عرض فقط');
+  if (p.watermark) out.push('علامة مائية');
+  if (p.logOpens) out.push('سجل فتح');
   return out;
 }
 
 const RISKS = {
+  device: ['مربوط بهذا الجهاز', 'لن يُفتح على أي جهاز آخر أبداً، ولا على هذا الحاسوب نفسه بعد إعادة تثبيت ويندوز. فعّله فقط لما يبقى هنا.'],
   offlineOnly: ['لا يُفتح مع اتصال بالإنترنت', 'لا يُفتح الملف والجهاز متصل بشبكة. ومع الإتلاف يُتلف نهائياً إن حاول أحد فتحه وهو متصل.'],
   expiry: ['صلاحية محددة', 'بعد المدة لا يُفتح الملف أبداً، حتى بكلمة المرور الصحيحة.'],
   openOnce: ['يُفتح مرة واحدة', 'بعد أول فتح ناجح يُتلف الملف نهائياً.'],
@@ -177,6 +190,12 @@ export const ProtectionEditor = {
     </set-row>
     <set-row v-if="props.file" icon="edit" title="توقيع باسمي" sub="يعرف المستلم أن الملف منك ولم يُعدَّل" :model-value="props.p.sign" @update:model-value="props.p.sign = $event"></set-row>
     <div class="row hdr"><div class="tx"><div class="b">سياسات (معطّلة افتراضياً)</div></div></div>
+    <set-row icon="monitor" title="مربوط بهذا الجهاز" sub="لا يُفتح على أي حاسوب أو جوال آخر، حتى بكلمة المرور الصحيحة" :model-value="props.p.device" @update:model-value="toggle('device')"></set-row>
+    <set-row icon="eye" title="عرض فقط" sub="يُعرض داخل QsCrypt دون حفظ نسخة غير مشفّرة، ومع منع لقطة الشاشة" :model-value="props.p.viewOnly" @update:model-value="props.p.viewOnly = $event"></set-row>
+    <set-row icon="edit" title="علامة مائية باسم المستلم" :sub="props.p.watermark ? 'يظهر الاسم فوق المحتوى أثناء العرض' : 'يردع تصوير الشاشة بالجوال'" :model-value="props.p.watermark" @update:model-value="props.p.watermark = $event">
+      <template #below><qs-field v-if="props.p.watermark" v-model="props.p.watermarkText" :placeholder="props.p.recipients.filter(c => !c.mine).map(c => c.name).join('، ') || 'الاسم الظاهر'" style="margin-top:8px" @click.stop></qs-field></template>
+    </set-row>
+    <set-row v-if="!props.file" icon="log" title="سجل فتح داخل الحاوية" sub="يُسجَّل وقت كل فتح والجهاز داخل الحاوية نفسها" :model-value="props.p.logOpens" @update:model-value="props.p.logOpens = $event"></set-row>
     <set-row icon="wifioff" title="لا يُفتح مع إنترنت" sub="للحالات الحساسة جداً" :model-value="props.p.offlineOnly" @update:model-value="toggle('offlineOnly')"></set-row>
     <set-row icon="clock" title="صلاحية محددة" :sub="props.p.expiry ? 'ينتهي بعد ' + props.p.expiryDays + ' يوم' : 'لا يُفتح بعد مدة تختارها'" :model-value="props.p.expiry" @update:model-value="toggle('expiry')">
       <template #below><div v-if="props.p.expiry" style="display:flex;gap:8px;align-items:center;margin-top:8px" @click.stop><qs-field v-model="props.p.expiryDays" mono style="width:90px;height:34px" inputmode="numeric"></qs-field><span class="t-small">يوم</span></div></template>

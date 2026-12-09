@@ -6,6 +6,7 @@ import * as C from '../core.js';
 import { S, invoke } from '../core.js';
 import { newProtection, policyOf, recipientCards, showRecoveryKey, ProtectionEditor, myPublic, myCard, signerName, addPaired, addSharedKeys, hasPairKeys, sharedKeyOf, saveSharedKey } from './protect.js';
 import { withSource } from './unlock.js';
+import { showSecure } from './secureview.js';
 import { PRFS } from './unlock.js';
 
 export const Tools = {
@@ -166,9 +167,33 @@ export const QscOpen = {
       else c.blob('password', C.utf8(mode.value === 'recovery' ? pw.value.trim() : pw.value));
       return c.context();
     }
+    // The signature, said plainly: who signed it, and that nothing changed since.
+    function sigLine(signer, valid) {
+      if (!signer) return '';
+      if (!valid) return '!التوقيع غير صالح: عُدّل الملف بعد توقيعه';
+      const n = signerName(signer);
+      return n ? `موقّع من «${n}» ولم يُعدَّل` : 'موقّع من شخص ليس في جهات اتصالك، ولم يُعدَّل';
+    }
+    // View only: checked, then shown from memory; no folder, no copy.
+    async function view() {
+      busy.value = true; err.value = '';
+      try {
+        const r = await (await unlockCall('qsc.decrypt')).file('in', props.path, 'r').run();
+        if (!r.ok) {
+          if (r.code === 'wrong_password' || r.code === 'duress') C.logAttempt('file', C.baseName(props.path));
+          err.value = r.code === 'policy' ? C.policyText(r.json.reason) : r.error;
+          return;
+        }
+        const bytes = await (await unlockCall('qsc.view')).file('in', props.path, 'r').bytes();
+        if (!bytes) { err.value = 'تعذّر عرض الملف (أكبر من 256MB؟).'; return; }
+        pw.value = '';
+        showSecure({ name: r.json.name || C.baseName(props.path).replace(/\.qsc$/i, ''), bytes, watermark: (r.json.policy && r.json.policy.watermark) || '', signature: sigLine(r.json.signer, r.json.signatureValid) });
+      } finally { busy.value = false; }
+    }
     async function open() {
       if (busy.value) return;
       err.value = '';
+      if (pol.value.viewOnly) { view(); return; }
       const dir = await C.pickFolder('اختر مكان حفظ الملف بعد فكّه');
       if (!dir) return;
       busy.value = true;
@@ -181,6 +206,7 @@ export const QscOpen = {
         if (!r.ok) {
           invoke('fs_remove', { path: tmp }).catch(() => {});
           if (r.code === 'wrong_password' || r.code === 'duress') C.logAttempt('file', C.baseName(props.path));
+          if (r.code === 'view_only') return { viewOnly: true };
           const e = new Error(r.code === 'policy' ? C.policyText(r.json.reason) : r.error); e.text = e.message; e.code = r.code; throw e;
         }
         const final = await invoke('fs_free_name', { dir, name: r.json.name || 'ملف' });
@@ -191,11 +217,12 @@ export const QscOpen = {
       const res = await job.promise;
       busy.value = false;
       if (job.state === 'failed') { err.value = job.error; S.jobs.splice(S.jobs.indexOf(job), 1); return; }
+      if (res && res.viewOnly) { S.jobs.splice(S.jobs.indexOf(job), 1); view(); return; }
       if (res) {
         pw.value = '';
-        let who = '';
-        if (res.signed) { const n = signerName(res.signed); who = res.valid ? (n ? `موقّع من «${n}» والتوقيع سليم.` : 'موقّع من شخص ليس في جهات اتصالك.') : 'التوقيع غير صالح!'; }
-        const v = await C.dialog({ title: 'تم فك الملف', icon: 'check', text: `حُفظ «${C.baseName(res.dest)}».${who ? '\n' + who : ''}`, buttons: [{ label: 'إغلاق', value: null, kind: 'secondary' }, { label: 'إظهار في المستكشف', value: 'show', kind: 'primary' }] });
+        const who = sigLine(res.signed, res.valid);
+        const bad = who.startsWith('!');
+        const v = await C.dialog({ title: who ? who.replace(/^!/, '') : 'تم فك الملف', icon: bad ? 'alert' : who ? 'shield' : 'check', tone: bad ? 'coral' : who ? 'mint' : '', text: `حُفظ «${C.baseName(res.dest)}».`, buttons: [{ label: 'إغلاق', value: null, kind: 'secondary' }, { label: 'إظهار في المستكشف', value: 'show', kind: 'primary' }] });
         if (v === 'show') invoke('reveal', { path: res.dest });
         C.back();
       }
@@ -211,9 +238,12 @@ export const QscOpen = {
       if (p.expires) out.push('ينتهي ' + C.date(p.expires));
       if (p.maxAttempts) out.push(`يُتلف بعد ${p.maxAttempts} محاولات خاطئة`);
       if (p.offlineOnly) out.push('لا يُفتح مع إنترنت');
+      if (p.deviceBound) out.push('مربوط بجهاز واحد');
+      if (p.viewOnly) out.push('عرض فقط');
+      if (p.watermark) out.push('علامة مائية');
       return out;
     });
-    return { props, info, mode, pw, err, busy, hasId, isContainer, open, facts, C };
+    return { props, info, mode, pw, err, busy, hasId, isContainer, open, facts, pol, C };
   },
   template: `<div class="scroll">
     <div class="head"><button class="back" @click="C.back()"><i class="ic i-back"></i></button><div class="grow"><h1 style="font-size:19px">فك ملف QsCrypt</h1></div></div>
@@ -230,7 +260,7 @@ export const QscOpen = {
       </div>
     </template>
   </div>
-  <div class="foot" style="align-items:center"><span class="t-small" style="flex:1">يُحفظ الملف الأصلي في المكان الذي تختاره</span><button class="btn primary" style="width:220px" :disabled="busy || !info || info.error || isContainer || (mode !== 'identity' && !pw)" @click="open"><i class="ic i-unlock"></i>فك واحفظ…</button></div>`,
+  <div class="foot" style="align-items:center"><span class="t-small" style="flex:1">{{ pol.viewOnly ? 'عرض فقط: يُعرض داخل QsCrypt ولا يُحفظ' : 'يُحفظ الملف الأصلي في المكان الذي تختاره' }}</span><button class="btn primary" style="width:220px" :disabled="busy || !info || info.error || isContainer || (mode !== 'identity' && !pw)" @click="open"><i class="ic" :class="pol.viewOnly ? 'i-eye' : 'i-unlock'"></i>{{ pol.viewOnly ? 'اعرض' : 'فك واحفظ…' }}</button></div>`,
 };
 
 // ------------------------------------------------------------------ hide in a picture

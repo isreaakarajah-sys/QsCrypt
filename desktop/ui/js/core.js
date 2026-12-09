@@ -41,6 +41,7 @@ export function policyText(reason) {
     case 'online': return 'هذا الملف لا يُفتح والجهاز متصل بالإنترنت. افصل الشبكة ثم حاول.';
     case 'expired': return 'انتهت صلاحية هذا الملف.';
     case 'clock': return 'ساعة الجهاز أُرجعت إلى الوراء، لذلك يُعامل الملف كمنتهي الصلاحية.';
+    case 'device': return 'هذا الملف مربوط بجهاز آخر، ولا يُفتح إلا عليه.';
     default: return 'سياسة الملف تمنع فتحه الآن.';
   }
 }
@@ -250,7 +251,7 @@ export class Call {
   context() {
     const now = Math.floor(Date.now() / 1000);
     noteTime(now);
-    this.args.context = { now, maxSeen: S.global.maxSeen || 0, online: false };
+    this.args.context = { now, maxSeen: S.global.maxSeen || 0, online: false, device: S.deviceId || '' };
     this.needOnline = true;
     return this;
   }
@@ -529,6 +530,16 @@ export async function refreshInfo(s) {
   } catch { /* closed */ }
 }
 
+/** The protection policy of an open vault (QsCrypt containers). */
+export function sessionPolicy(s) { return (s && s.info && s.info.extra && s.info.extra.policy) || {}; }
+export const isViewOnly = (s) => !!sessionPolicy(s).viewOnly;
+
+/** Screenshots hidden while a view-only vault is open (or always, per settings). */
+export async function updateScreenProtection() {
+  const on = !!S.global.protectScreen || S.sessions.some(isViewOnly);
+  try { await invoke('set_protected', { on }); } catch { /* not supported */ }
+}
+
 export async function closeSession(s, { quiet = false } = {}) {
   try {
     if (s.mount) await invoke('unmount_vault', { handle: s.handle, force: true });
@@ -537,6 +548,7 @@ export async function closeSession(s, { quiet = false } = {}) {
   } catch { /* already closed */ }
   const i = S.sessions.indexOf(s);
   if (i >= 0) S.sessions.splice(i, 1);
+  if (isViewOnly(s)) updateScreenProtection();
   S.stack = S.stack.filter((v) => !(v.props && v.props.handle === s.handle));
   if (!quiet) toast(`أُقفلت «${s.title}»`);
 }
@@ -545,6 +557,7 @@ export async function closeAllSessions() {
   try { await invoke('vault_close_all'); } catch { /* none */ }
   S.sessions.splice(0);
   S.stack = S.stack.filter((v) => !(v.props && v.props.handle));
+  updateScreenProtection();
 }
 
 // ------------------------------------------------------------------ lock codes

@@ -196,7 +196,10 @@ export const ImageViewer = {
     };
     const fullscreen = async () => { const w = C.appWindow(); await w.setFullscreen(!(await w.isFullscreen())); };
 
-    return { C, items, idx, cur, count, layers, failed, loading, dims, go, goTo, zoom, rot, stage, wheel, dbl, rotate, resetView, zoomAt,
+    const session = computed(() => C.sessionOf(props.handle));
+    const viewOnly = computed(() => C.isViewOnly(session.value));
+    const watermark = computed(() => C.sessionPolicy(session.value).watermark || '');
+    return { viewOnly, watermark, C, items, idx, cur, count, layers, failed, loading, dims, go, goTo, zoom, rot, stage, wheel, dbl, rotate, resetView, zoomAt,
       down, move, up, imgStyle, playing, play, slidePct, idle, poke, strip, near, urlOf, info, ext, mp, save, fullscreen };
   },
   template: `<div class="iv" :class="{idle: idle && !info}" @mousemove="poke">
@@ -210,12 +213,13 @@ export const ImageViewer = {
       <button v-if="count > 1" class="iv-btn" :class="{on: playing}" :title="playing ? 'إيقاف العرض (مسافة)' : 'عرض شرائح (مسافة)'" @click="play()"><i class="ic" :class="playing ? 'i-pause' : 'i-play'"></i></button>
       <button class="iv-btn" :class="{on: info}" title="معلومات (I)" @click="info = !info"><i class="ic i-info"></i></button>
       <button class="iv-btn" title="ملء الشاشة (F)" @click="fullscreen"><i class="ic i-monitor"></i></button>
-      <button class="iv-btn" title="حفظ نسخة على الحاسوب" @click="save"><i class="ic i-download"></i></button>
+      <button v-if="!viewOnly" class="iv-btn" title="حفظ نسخة على الحاسوب" @click="save"><i class="ic i-download"></i></button>
       <i v-if="playing" class="iv-slide" :style="{width: slidePct + '%'}"></i>
     </div>
     <div class="iv-stage" ref="stage" @wheel="wheel" @dblclick="dbl" @pointerdown="down" @pointermove="move" @pointerup="up" @pointercancel="up">
       <img v-for="l in layers" :key="l.key" :src="l.url" class="iv-img" :class="{on: l.on}" :style="imgStyle" draggable="false" alt="">
       <div v-if="loading" class="iv-spin"></div>
+      <div v-if="watermark" class="sv-marks" aria-hidden="true"><span v-for="i in 24" :key="i">{{ watermark }}</span></div>
       <div v-if="failed" class="empty"><div class="t-title">تعذّر عرض الصورة</div><div class="t-body muted">صيغة لا يعرضها عارض ويندوز المدمج (مثل HEIC). احفظ نسخة أو ركّب الخزنة كقرص.</div></div>
       <button v-if="count > 1" class="iv-nav prev" title="السابق (→)" @click.stop="go(-1)" @pointerdown.stop @dblclick.stop><i class="ic i-chev" style="transform:scaleX(-1)"></i></button>
       <button v-if="count > 1" class="iv-nav next" title="التالي (←)" @click.stop="go(1)" @pointerdown.stop @dblclick.stop><i class="ic i-chev"></i></button>

@@ -54,7 +54,9 @@ export const Viewer = {
       }, { kind: 'export' });
     };
     const fullscreen = async () => { const w = C.appWindow(); await w.setFullscreen(!(await w.isFullscreen())); };
-    return { props, idx, cur, url, zoom, text, textErr, imgErr, k, next, wheel, save, fullscreen, C,
+    const viewOnly = computed(() => C.isViewOnly(C.sessionOf(props.handle)));
+    const watermark = computed(() => C.sessionPolicy(C.sessionOf(props.handle)).watermark || '');
+    return { viewOnly, watermark, props, idx, cur, url, zoom, text, textErr, imgErr, k, next, wheel, save, fullscreen, C,
       count: computed(() => (props.list || []).length) };
   },
   template: `<image-viewer v-if="props.kind === 'img'" :handle="props.handle" :path="props.path" :list="props.list"></image-viewer>
@@ -67,7 +69,7 @@ export const Viewer = {
       <button class="iconbtn" title="تكبير" @click="zoom = Math.min(6, zoom * 1.25)"><i class="ic i-zoom"></i></button>
     </template>
     <button class="iconbtn" title="ملء الشاشة" @click="fullscreen"><i class="ic i-monitor"></i></button>
-    <button class="iconbtn" title="حفظ نسخة على الحاسوب" @click="save"><i class="ic i-download"></i></button>
+    <button v-if="!viewOnly" class="iconbtn" title="حفظ نسخة على الحاسوب" @click="save"><i class="ic i-download"></i></button>
   </div>
   <div class="viewer" :class="'k-' + k" @wheel="wheel">
     <button v-if="count > 1" class="nav prev" @click="next(-1)" title="السابق"><i class="ic i-chev" style="transform:scaleX(-1)"></i></button>
@@ -77,8 +79,9 @@ export const Viewer = {
     </template>
     <video v-else-if="k === 'vid'" :src="url" controls autoplay controlslist="nodownload noremoteplayback" disablepictureinpicture></video>
     <div v-else-if="k === 'aud'" class="audio"><div class="tile" style="width:84px;height:84px;border-radius:24px"><i class="ic i-music" style="width:40px;height:40px"></i></div><div class="t-title" style="margin:14px 0 10px">{{ cur.name }}</div><audio :src="url" controls autoplay controlslist="nodownload"></audio></div>
-    <iframe v-else-if="k === 'pdf'" :src="url" title="PDF"></iframe>
+    <iframe v-else-if="k === 'pdf'" :src="viewOnly ? url + '#toolbar=0&navpanes=0' : url" title="PDF"></iframe>
     <pre v-else-if="k === 'txt'" class="text" dir="auto">{{ textErr || text }}</pre>
     <button v-if="count > 1" class="nav next" @click="next(1)" title="التالي"><i class="ic i-chev"></i></button>
+    <div v-if="watermark" class="sv-marks" aria-hidden="true"><span v-for="i in 24" :key="i">{{ watermark }}</span></div>
   </div></template>`,
 };

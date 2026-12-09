@@ -282,3 +282,15 @@ html:not(.fonts) .splash .verse .txt { font-size: 28px; }
 .ac-meters i.on { background: var(--mint); }
 .ac-meters i.on.sp { background: var(--brass); }
 .scanstatus { position: absolute; bottom: 24px; left: 50%; transform: translateX(-50%); padding: 9px 16px; border-radius: 20px; background: #061410e6; border: 1px solid var(--brass); color: var(--ivory); font-size: 14px; }
+
+/* --------------------------------------------------------------- view-only viewer */
+.secureview { position: fixed; inset: 0; z-index: 800; display: flex; flex-direction: column; background: #040807; user-select: none; }
+.sv-top { display: flex; align-items: center; gap: 12px; padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--base-deep); }
+.sv-body { position: relative; flex: 1; min-height: 0; display: grid; place-items: center; overflow: hidden; }
+.sv-body img, .sv-body video { max-width: 100%; max-height: 100%; object-fit: contain; }
+.sv-body iframe { width: 100%; height: 100%; border: 0; background: #fff; }
+.sv-body .text { margin: 0; width: 100%; height: 100%; overflow: auto; padding: 18px 22px; font: 13px/1.8 var(--f-mono); color: var(--ivory); white-space: pre-wrap; }
+.sv-marks { position: absolute; inset: -20%; display: grid; grid-template-columns: repeat(4, 1fr); align-content: space-around; pointer-events: none; transform: rotate(-24deg); }
+.sv-marks span { text-align: center; font-size: 22px; font-weight: 600; color: #ffffff; opacity: .13; text-shadow: 0 0 2px #000; white-space: nowrap; padding: 26px 0; }
+.sigbadge { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 9px; font-size: 13px; background: #6fcf9a22; color: var(--mint); border: 1px solid #6fcf9a55; }
+.sigbadge.bad { background: #e0705a22; color: var(--coral); border-color: #e0705a66; }

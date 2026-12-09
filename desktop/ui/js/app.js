@@ -20,6 +20,7 @@ import { Calculator } from './screens/calc.js';
 import { Camera } from './screens/camera.js';
 import { CardView, ReplyView, QrImg } from './screens/card.js';
 import { UnlockAnim } from './screens/unlockanim.js';
+import { SecureView } from './screens/secureview.js';
 
 const VIEWS = { Unlock, Vault, Viewer, NewVolume, AttemptsLog, LockSettings, About, Identity, Link, QscEncrypt, QscOpen, Stego, Messages, Bench, BackupView, VaultTools, Camera, Card: CardView, Reply: ReplyView };
 const TABS = { home: Home, drives: Drives, contacts: Contacts, tools: Tools, settings: Settings };
@@ -120,7 +121,7 @@ const Toasts = {
 };
 
 const Root = {
-  components: { TitleBar, Dialogs, Toasts, QsMenu, JobsPanel, Splash, Activation, LockSetup, LockScreen, Calculator, UnlockAnim },
+  components: { TitleBar, Dialogs, Toasts, QsMenu, JobsPanel, Splash, Activation, LockSetup, LockScreen, Calculator, UnlockAnim, SecureView },
   setup() {
     const current = computed(() => {
       const t = C.top();
@@ -148,6 +149,7 @@ const Root = {
     <calculator v-else-if="S.screen === 'calc'"></calculator>
     <div v-else class="boot"></div>
     <div v-if="S.dragging && S.screen === 'main'" class="dropzone"><div><i class="ic i-download"></i><span>{{ S.dropLabel || 'أفلت الملفات هنا' }}</span></div></div>
+    <secure-view v-if="S.secureView"></secure-view>
     <unlock-anim v-if="S.unlockAnim"></unlock-anim>
     <toasts></toasts>
     <dialogs></dialogs>
@@ -204,6 +206,8 @@ setInterval(async () => {
 async function boot() {
   try {
     S.info = await invoke('app_info');
+    // For files bound to this device (a hash of Windows' id, never the id).
+    invoke('device_id').then((v) => { S.deviceId = v || ''; }).catch(() => { S.deviceId = ''; });
   } catch (e) {
     document.body.textContent = 'QsCrypt: ' + e;
     return;

@@ -258,6 +258,7 @@ fn run(elevated_restart: bool) {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            device_id,
             app_ready,
             app_info,
             app_quit,
@@ -388,6 +389,16 @@ struct AppInfo {
     engine: String,
     exe: String,
     launch: Vec<String>,
+}
+
+/// This device's id for files bound to it: 16 bytes (hex) derived from
+/// Windows' installation id, never the id itself.
+#[tauri::command]
+fn device_id() -> String {
+    let Some(guid) = win::machine_guid() else { return String::new() };
+    let lower = guid.to_lowercase();
+    let h = qscrypt_ffi::backend().sha256(&[&b"QsCrypt device v1|"[..], lower.as_bytes()]);
+    h[..16].iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Everything the UI needs to know at start.
