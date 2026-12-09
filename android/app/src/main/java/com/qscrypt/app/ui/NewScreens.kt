@@ -319,6 +319,9 @@ fun NewContainerScreen(format: String, usb: UsbTarget? = null) {
     var confirm by remember { mutableStateOf("") }
     var pim by remember { mutableStateOf("") }
     var ea by remember { mutableIntStateOf(1) }
+    // QsCrypt: the cipher (the original cascade by default) and the Argon2id strength.
+    var qea by remember { mutableIntStateOf(5) }
+    var kdf by remember { mutableStateOf("normal") }
     var prf by remember { mutableIntStateOf(1) }
     var method by remember { mutableStateOf("xts128") }
     /** 0: write the whole volume now; 1: quick format, then fill free space in the background; 2: quick only. */
@@ -422,6 +425,7 @@ fun NewContainerScreen(format: String, usb: UsbTarget? = null) {
                     else -> {
                         call.blob("password", if (pw.isNotEmpty()) pw.copyOf() else null)
                             .put("recovery", protection.recovery).put("recipients", recipientCards(context, protection)).put("policy", protection.policy())
+                            .put("ea", qea).put("kdf", kdf)
                             .pairedOf(protection.recipients.toList(), andMine = protection.includeMe && protection.recipients.isNotEmpty())
                         if (protection.duress && protection.duressPassword.isNotEmpty()) call.blob("duress", protection.duressPassword.toByteArray(Charsets.UTF_8))
                     }
@@ -674,7 +678,26 @@ fun NewContainerScreen(format: String, usb: UsbTarget? = null) {
                     Gap(6.dp)
                     Text("سيُعرض بعد الإنشاء مفتاح استرداد من 48 رقماً، يفتحه إن نسيت كلمة المرور.", style = T.small)
                 }
-                else -> ProtectionEditor(protection, container = true, hasIdentity = hasIdentity, hasPassword = password.isNotEmpty())
+                else -> {
+                    Text("الخوارزمية", style = T.label)
+                    Gap(8.dp)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(5, 1, 2, 3, 4, 6, 7, 8).forEach { id ->
+                            val label = EAS.first { it.first == id }.second
+                            val ok = id == 1 || id == 5 || selfTest?.passed(label) == true
+                            if (ok) Chip(if (id == 5) "$label (الافتراضي)" else label, qea == id) { qea = id }
+                        }
+                    }
+                    Gap(16.dp)
+                    Text("قوة اشتقاق المفتاح (Argon2id)", style = T.label)
+                    Gap(8.dp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("normal" to "عادي", "strong" to "قوي", "max" to "أقصى").forEach { (id, label) -> Chip(label, kdf == id) { kdf = id } }
+                    }
+                    if (kdf == "max") Text("«أقصى» يحتاج 1 غيغابايت من الذاكرة عند كل فتح: قد لا يفتحها جوال ذاكرته صغيرة.", style = T.small.copy(color = Qs.coral))
+                    Gap(16.dp)
+                    ProtectionEditor(protection, container = true, hasIdentity = hasIdentity, hasPassword = password.isNotEmpty())
+                }
             }
             if (qs) {
                 Gap(14.dp)

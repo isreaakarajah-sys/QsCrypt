@@ -1890,6 +1890,38 @@ mod tests {
     }
 
     #[test]
+    fn qscrypt_containers_with_every_cipher() {
+        let pw = Secret::from_slice(b"pw");
+        let names = ["AES", "Serpent", "Twofish", "AES-Twofish", "AES-Twofish-Serpent", "Serpent-AES", "Serpent-Twofish-AES", "Twofish-Serpent"];
+        for (i, name) in names.iter().enumerate() {
+            let ea = i + 1;
+            let p = tmp(&format!("cipher{ea}.qsv"));
+            let f = File::options().read(true).write(true).create(true).truncate(true).open(&p).unwrap();
+            let kdf = if ea == 2 { "strong" } else { "normal" };
+            let r = api2::call("volume.create", &format!("{{\"src\":{{\"fd\":0}},\"format\":\"qscrypt\",\"size\":{},\"password\":0,\"fs\":\"fat\",\"quick\":true,\"ea\":{ea},\"kdf\":\"{kdf}\"}}", 4 << 20), &[pw.clone()], &[f.as_raw_fd()], &mut |_, _| true);
+            assert!(r.contains(&format!("\"ea\":\"{name}\"")), "{r}");
+            // The original cipher leaves no trace in the header (older versions open it).
+            let head = std::fs::read(&p).unwrap();
+            let h = qscrypt_core::qsc2::read_header(&mut &head[..]).unwrap();
+            assert_eq!(h.policy.cipher, if ea == 5 { None } else { Some(ea as u8) });
+            let f = File::options().read(true).write(true).open(&p).unwrap();
+            let r = api2::call("volume.open", "{\"src\":{\"fd\":0},\"password\":0}", &[pw.clone()], &[f.as_raw_fd()], &mut |_, _| true);
+            assert!(r.contains("\"ok\":true"), "{r}");
+            let hd = handle(&r);
+            assert!(api::volume_info(hd).contains(&format!("\"ea\":\"{name}\"")), "{}", api::volume_info(hd));
+            let data = pattern(300_000, ea as u8);
+            put(hd, "/x.bin", &data);
+            api::close_volume(hd);
+            let f = File::options().read(true).write(true).open(&p).unwrap();
+            let r = api2::call("volume.open", "{\"src\":{\"fd\":0},\"password\":0}", &[pw.clone()], &[f.as_raw_fd()], &mut |_, _| true);
+            let hd = handle(&r);
+            assert_eq!(get(hd, "/x.bin"), data, "{name}");
+            api::close_volume(hd);
+            let _ = std::fs::remove_file(p);
+        }
+    }
+
+    #[test]
     fn a_container_carried_by_a_video() {
         let (pc, pv, po, pu) = (tmp("box.qsv"), tmp("clip.mp4"), tmp("clip2.mp4"), tmp("back.qsv"));
         let pw = Secret::from_slice(b"pw");

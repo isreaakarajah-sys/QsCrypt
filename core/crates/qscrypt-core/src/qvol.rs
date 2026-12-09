@@ -20,7 +20,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 pub const AREA: u64 = 65536;
 pub const EXTENSION: &str = "qsv";
-const EA: Ea = Ea::AesTwofishSerpent;
+/// The original cipher, and the one of containers whose header names none.
+pub const DEFAULT_EA: Ea = Ea::AesTwofishSerpent;
+
+/// The cipher of a container's data area, as its header says.
+pub fn ea_of(policy: &qsc2::Policy) -> Result<Ea> {
+    match policy.cipher {
+        None => Ok(DEFAULT_EA),
+        Some(id) => Ea::from_id(id as u32).ok_or_else(|| Error::unsupported("a newer cipher")),
+    }
+}
 
 /// True if `prefix` starts a QsCrypt container.
 pub fn is_container(prefix: &[u8]) -> bool {
@@ -50,7 +59,7 @@ pub fn create(
     disk.write_at(size - AREA, &area)?;
 
     let key = qsc2::container_key(backend, &fk, &file_id)?;
-    let chain = CipherChain::new(backend, EA, &key)?;
+    let chain = CipherChain::new(backend, ea_of(&opts.policy)?, &key)?;
     let mut vid = [0u8; 4];
     backend.fill_random(&mut vid)?;
     let plan = filesystem.plan(data, label, u32::from_le_bytes(vid))?;
@@ -121,7 +130,7 @@ pub fn open(backend: &dyn Backend, mut disk: Box<dyn Disk>, header: Header, how:
         return Err(Error::corrupt("container size does not match its header"));
     }
     let key = qsc2::container_key(backend, &u.file_key, &header.file_id)?;
-    let chain = CipherChain::new(backend, EA, &key)?;
+    let chain = CipherChain::new(backend, ea_of(&header.policy)?, &key)?;
     // Units are numbered from the start of the data area.
     let vol = EncVolume::with_unit_base(disk, chain, AREA, data, read_only, 0)?;
     Ok(Opened { header, duress: false, volume: Some(vol), file_key: Some(u.file_key) })

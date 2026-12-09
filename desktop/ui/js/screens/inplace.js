@@ -54,6 +54,9 @@ export const InPlace = {
     const prot = newProtection();
     const busy = ref(false), err = ref('');
     const sure = ref(false);
+    const qea = ref(5), kdf = ref('normal');
+    const QS_EAS = [[5, 'AES-Twofish-Serpent · الافتراضي'], [1, 'AES'], [2, 'Serpent'], [3, 'Twofish'], [4, 'AES-Twofish'], [6, 'Serpent-AES'], [7, 'Serpent-Twofish-AES'], [8, 'Twofish-Serpent']].map(([value, label]) => ({ value, label }));
+    const KDFS = [{ value: 'normal', label: 'عادي · 64MB' }, { value: 'strong', label: 'قوي · 256MB' }, { value: 'max', label: 'أقصى · 1GB' }];
     onMounted(async () => {
       const r = await new C.Call('inplace.probe').srcUsb(props.usb).run();
       probe.value = r.ok ? r.json : { possible: false, why: r.error };
@@ -63,7 +66,7 @@ export const InPlace = {
     async function start() {
       busy.value = true; err.value = '';
       try {
-        const c = new C.Call('inplace.begin').srcUsb(props.usb).put('policy', policyOf(prot)).put('recipients', await recipientCards(prot));
+        const c = new C.Call('inplace.begin').srcUsb(props.usb).put('policy', policyOf(prot)).put('recipients', await recipientCards(prot)).put('ea', qea.value).put('kdf', kdf.value);
         if (pw.value) c.blob('password', C.utf8(pw.value));
         if (prot.recovery) c.put('recovery', true);
         if (prot.duress && prot.duressPassword) c.blob('duress', C.utf8(prot.duressPassword));
@@ -81,7 +84,7 @@ export const InPlace = {
         });
       } finally { busy.value = false; }
     }
-    return { props, probe, pw, confirm, prot, busy, err, sure, canStart, start, strongEnough, WHY, ALGO, S, C };
+    return { props, probe, pw, confirm, prot, busy, err, sure, canStart, start, strongEnough, WHY, ALGO, S, C, qea, kdf, QS_EAS, KDFS };
   },
   template: `<div class="scroll">
     <div class="head"><button class="back" @click="C.back()"><i class="ic i-back"></i></button><div class="grow"><h1 style="font-size:19px">تشفير دون مسح البيانات</h1><div class="t-small">{{ props.usb.title }} · {{ C.size(props.usb.size) }}</div></div></div>
@@ -96,7 +99,11 @@ export const InPlace = {
           <qs-field v-model="pw" icon="key" password></qs-field><qs-strength :pw="pw"></qs-strength>
           <qs-field v-model="confirm" password placeholder="أعد كتابتها" style="margin-top:8px"><i v-if="confirm && confirm === pw" class="ic s16 i-check mint"></i></qs-field>
           <div class="t-small muted" style="margin-top:4px">8 أحرف على الأقل. أو اتركها فارغة واختر جهات اتصال تفتحه بهويتها.</div>
-          <algo-card :info="ALGO.qscrypt" kind="التشفير"></algo-card>
+          <div class="grid2" style="margin-top:10px">
+            <div><label class="lbl">الخوارزمية</label><qs-select v-model="qea" :options="QS_EAS"></qs-select></div>
+            <div><label class="lbl">قوة Argon2id</label><qs-select v-model="kdf" :options="KDFS"></qs-select></div>
+          </div>
+          <algo-card :info="qea === 5 ? ALGO.qscrypt : ALGO.ea[qea]" kind="التشفير"></algo-card>
           <label class="t-small" style="display:flex;gap:8px;align-items:flex-start;margin-top:14px;line-height:1.7"><qs-switch v-model="sure"></qs-switch><span>نسختُ ما يهمني من هذا القرص احتياطياً، وسأُبقيه موصولاً حتى ينتهي. (الطريقة آمنة من الانقطاع، لكن النسخة الاحتياطية تحميك من عطل القرص نفسه.)</span></label>
           <div v-if="err" class="note coral" style="margin-top:12px"><i class="ic i-alert"></i><span>{{ err }}</span></div>
         </div>

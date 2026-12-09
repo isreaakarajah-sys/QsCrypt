@@ -316,6 +316,7 @@ fn parse_action(v: &Value) -> Option<Action> {
 
 fn parse_policy(v: &Value) -> Policy {
     Policy {
+        cipher: None,
         offline_only: parse_action(v.get("offlineOnly")),
         expires: v.get("expires").as_i64().filter(|t| *t > 0).map(|t| (t, parse_action(v.get("expiresAction")).unwrap_or(Action::Destroy))),
         open_once: v.get("openOnce").bool_or(false),
@@ -546,7 +547,9 @@ fn open_qvol(c: &Call, mut disk: Box<dyn Disk>, ro: bool, tz: i32) -> Result<Str
             extra = extra.str("fileKey", &hex(k));
         }
     }
-    let v = Vault { pinned: Default::default(), origin: None, fs: f, kind: "QsCrypt".into(), cipher: "AES-Twofish-Serpent".into(), prf: "Argon2id".into(), hidden: false, protected: false, extra: extra.end() };
+    let cipher = qvol::ea_of(&opened.header.policy).map(|e| e.name()).unwrap_or("?").to_string();
+    let prf = "Argon2id".to_string();
+    let v = Vault { pinned: Default::default(), origin: None, fs: f, kind: "QsCrypt".into(), cipher, prf, hidden: false, protected: false, extra: extra.end() };
     Ok(register(v).1)
 }
 
@@ -654,17 +657,42 @@ fn volume_create(c: &Call, progress: &mut dyn FnMut(u64, u64) -> bool) -> Result
                 recipients: &recipients,
                 shared: &shared,
                 signer,
-                policy: parse_policy(a.get("policy")),
-                params: Params::default(),
+                policy: Policy { cipher: qsc_cipher(a)?, ..parse_policy(a.get("policy")) },
+                params: kdf_params(a),
             };
             qvol::create(backend(), disk.as_mut(), &o, fsc, &label, quick, progress, &cancel)?;
-            let mut out = Obj::new().bool("ok", true).str("format", "QsCrypt").str("ea", "AES-Twofish-Serpent");
+            let ea = qvol::ea_of(&o.policy)?;
+            let mut out = Obj::new().bool("ok", true).str("format", "QsCrypt").str("ea", ea.name());
             if let Some(r) = &recovery {
                 out = out.str("recovery", r);
             }
             Ok(out.end())
         }
         other => Err(Error::invalid(format!("unknown format {other}"))),
+    }
+}
+
+/// The cipher asked for a QsCrypt container ("ea": a VeraCrypt EA id, 1 to
+/// 8). The original AES-Twofish-Serpent is stored as no choice at all, so
+/// those containers still open in older versions.
+fn qsc_cipher(a: &json::Value) -> Result<Option<u8>> {
+    match a.get("ea").as_i64() {
+        None => Ok(None),
+        Some(id) => {
+            let ea = qscrypt_core::vc::Ea::from_id(id as u32).ok_or_else(|| Error::invalid("unknown cipher"))?;
+            Ok((ea != qvol::DEFAULT_EA).then_some(ea.id() as u8))
+        }
+    }
+}
+
+/// Argon2id strength ("kdf"): normal (64 MiB, 3 passes), strong (256 MiB, 4)
+/// or max (1 GiB, 4: slower to open, and too much for some phones).
+pub(crate) fn kdf_params(a: &json::Value) -> Params {
+    let base = Params::default();
+    match a.get("kdf").str_or("normal") {
+        "strong" => Params { memory_kib: 256 * 1024, iterations: 4, ..base },
+        "max" => Params { memory_kib: 1024 * 1024, iterations: 4, ..base },
+        _ => base,
     }
 }
 
@@ -914,8 +942,9 @@ fn inplace_begin(c: &Call) -> Result<String> {
         recipients: &recipients,
         shared: &shared,
         signer: None,
-        policy: parse_policy(c.args.get("policy")),
-        params: Params::default(),
+        // The same choices as a container file: the cipher and the Argon2id strength.
+        policy: Policy { cipher: qsc_cipher(&c.args)?, ..parse_policy(c.args.get("policy")) },
+        params: kdf_params(&c.args),
     };
     let mut whole = DiskView::whole(disk, false)?;
     if !qscrypt_core::inplace::gap_is_free(&mut whole, start)? {
@@ -1006,7 +1035,7 @@ fn qsc_encrypt(c: &Call, progress: &mut dyn FnMut(u64, u64) -> bool) -> Result<S
         shared: &shared,
         signer: signer.as_ref(),
         policy: parse_policy(a.get("policy")),
-        params: Params::default(),
+        params: kdf_params(a),
     };
     let meta = Meta { name: a.get("name").str_or("file").to_string(), modified: a.get("mtime").i64_or(0), size: a.get("size").u64_or(0) };
     // Hiding the true size: zeros inside the encryption, up to the next step of a scale.

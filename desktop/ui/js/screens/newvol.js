@@ -28,7 +28,7 @@ export const NewVolume = {
     const vc = computed(() => format.value === 'VeraCrypt' || format.value === 'TrueCrypt');
     const qs = computed(() => format.value === 'QsCrypt');
     const bl = computed(() => format.value === 'BitLocker');
-    const f = reactive({ disguise: false,
+    const f = reactive({ disguise: false, qea: 5, kdf: 'normal',
       path: '', sizeMb: 1024, custom: '', fs: '', pw: '', confirm: '', pim: '', ea: 1, prf: 1, method: 'xts128', keyfiles: [],
       fill: 1, hidden: false, hiddenMb: '', hpw: '', hconfirm: '', hpim: '', hkeyfiles: [], label: '',
     });
@@ -100,7 +100,8 @@ export const NewVolume = {
         } else if (bl.value) {
           c.put('method', f.method).put('vhd', !props.usb).put('description', 'QsCrypt').blob('password', pw);
         } else {
-          c.blob('password', f.pw ? pw : null).put('recovery', prot.recovery).put('recipients', await recipientCards(prot)).put('policy', policyOf(prot));
+          c.blob('password', f.pw ? pw : null).put('recovery', prot.recovery).put('recipients', await recipientCards(prot)).put('policy', policyOf(prot))
+            .put('ea', f.qea).put('kdf', f.kdf);
           await addPaired(c, prot.recipients, prot.includeMe && prot.recipients.length > 0);
           if (prot.duress && prot.duressPassword) c.blob('duress', C.utf8(prot.duressPassword));
         }
@@ -166,7 +167,10 @@ export const NewVolume = {
     const s1 = computed(() => strength(f.pw));
     const sizeText = computed(() => C.size(bytes.value));
     const fillText = computed(() => (f.hidden || f.fill === 0 ? 'يُكتب القرص كاملاً مشفّراً، وقد يستغرق ذلك دقائق للأحجام الكبيرة.' : f.fill === 1 ? 'تهيئة سريعة الآن، ثم تُملأ المساحة الفارغة ببيانات مشفّرة في الخلفية.' : 'تهيئة سريعة فقط: المساحة الفارغة لا تُملأ (أسرع، وأقل إخفاءً لكمية البيانات).'));
-    return { ALGO, marked, props, step, target, format, vc, qs, bl, f, prot, maxHidden, busy, err, bytes, fsChoice, problems, create, cancel, next, choose, s1, sizeText, fillText, EAS, VC_PRFS, TC_PRFS, SIZES, METHODS, MIB, summary, C, S };
+    // QsCrypt: the eight VeraCrypt ciphers, the original cascade first and recommended.
+    const QS_EAS = [5, 1, 2, 3, 4, 6, 7, 8].map((v) => ({ value: v, label: (EAS.find((e) => e.value === v) || {}).label + (v === 5 ? ' · الافتراضي، موصى به' : '') }));
+    const KDFS = [{ value: 'normal', label: 'عادي · 64MB · موصى به' }, { value: 'strong', label: 'قوي · 256MB' }, { value: 'max', label: 'أقصى · 1GB' }];
+    return { QS_EAS, KDFS, ALGO, marked, props, step, target, format, vc, qs, bl, f, prot, maxHidden, busy, err, bytes, fsChoice, problems, create, cancel, next, choose, s1, sizeText, fillText, EAS, VC_PRFS, TC_PRFS, SIZES, METHODS, MIB, summary, C, S };
   },
   template: `<div class="scroll" style="padding-top:12px">
     <div class="head">
@@ -242,7 +246,15 @@ export const NewVolume = {
           <qs-field v-model="f.hconfirm" password placeholder="أعد كتابتها" style="margin-top:8px"></qs-field>
           <div class="grid2"><div><label class="lbl">PIM المخفي</label><qs-field v-model="f.hpim" mono></qs-field></div><div><label class="lbl">مفاتيحه</label><keyfiles v-model="f.hkeyfiles"></keyfiles></div></div>
         </div>
-        <template v-if="qs"><set-row v-if="!props.usb" icon="mask" title="موّهها بعد الإنشاء" sub="امتداد آخر، أو داخل فيديو أو صورة أو PDF يعمل عادياً" v-model="f.disguise"></set-row><algo-card :info="ALGO.qscrypt" kind="التشفير"></algo-card><div class="t-label" style="margin:14px 0 8px">الحماية</div><protection-editor :p="prot"></protection-editor></template>
+        <template v-if="qs"><set-row v-if="!props.usb" icon="mask" title="موّهها بعد الإنشاء" sub="امتداد آخر، أو داخل فيديو أو صورة أو PDF يعمل عادياً" v-model="f.disguise"></set-row><div class="grid2" style="margin-top:10px">
+            <div><label class="lbl">الخوارزمية</label><qs-select v-model="f.qea" :options="QS_EAS"></qs-select></div>
+            <div><label class="lbl">قوة اشتقاق المفتاح (Argon2id)</label><qs-select v-model="f.kdf" :options="KDFS"></qs-select></div>
+          </div>
+          <div class="grid2">
+            <algo-card :info="f.qea === 5 ? ALGO.qscrypt : ALGO.ea[f.qea]" kind="خوارزمية التشفير"></algo-card>
+            <algo-card :info="ALGO.kdf[f.kdf]" kind="اشتقاق المفتاح"></algo-card>
+          </div>
+          <div class="t-label" style="margin:14px 0 8px">الحماية</div><protection-editor :p="prot"></protection-editor></template>
       </div>
     </div>
     <div v-if="err" class="note coral" style="margin-top:14px"><i class="ic i-alert"></i><span>{{ err }}</span></div>

@@ -127,6 +127,10 @@ pub struct Policy {
     pub max_opens: Option<u16>,
     /// Containers: the owner's Ed25519 key; changes not sealed by it are shown.
     pub owner: Option<[u8; 32]>,
+    /// Containers: the cipher of the data area (a VeraCrypt EA id, 1 to 8);
+    /// None is the original AES-Twofish-Serpent. Older versions refuse a
+    /// header with this tag rather than misread the data.
+    pub cipher: Option<u8>,
 }
 
 impl Policy {
@@ -176,6 +180,9 @@ impl Policy {
         if let Some(k) = self.owner {
             tlv(0x0C, &k);
         }
+        if let Some(c) = self.cipher {
+            tlv(0x0D, &[c]);
+        }
         out
     }
 
@@ -203,6 +210,7 @@ impl Policy {
                 (0x0A, 0) => p.log_opens = true,
                 (0x0B, 2) => p.max_opens = Some(u16::from_le_bytes([v[0], v[1]]).max(1)),
                 (0x0C, 32) => p.owner = Some(v.try_into().unwrap()),
+                (0x0D, 1) => p.cipher = Some(v[0]),
                 // Unknown policies from a newer version: refuse rather than ignore.
                 _ if tag & 0x80 == 0 => return Err(Error::unsupported("a policy from a newer QsCrypt version")),
                 _ => {}
@@ -1104,7 +1112,7 @@ mod tests {
     fn policies_are_authenticated_and_evaluated() {
         let b = RefBackend::with_fakes();
         let mut o = opts(Some(b"pw"));
-        o.policy = Policy { offline_only: Some(Action::Destroy), expires: Some((1_780_000_000, Action::Refuse)), open_once: true, max_attempts: Some((3, Action::Destroy)), auto_open: true, friends_read_only: true, device: None, view_only: true, watermark: Some("لسامي".into()), log_opens: true, max_opens: Some(3), owner: Some([5; 32]) };
+        o.policy = Policy { offline_only: Some(Action::Destroy), expires: Some((1_780_000_000, Action::Refuse)), open_once: true, max_attempts: Some((3, Action::Destroy)), auto_open: true, friends_read_only: true, device: None, view_only: true, watermark: Some("لسامي".into()), log_opens: true, max_opens: Some(3), owner: Some([5; 32]), cipher: Some(2) };
         let f = enc(&o, b"x");
         let h = read_header(&mut &f[..]).unwrap();
         assert_eq!(h.policy, o.policy);
