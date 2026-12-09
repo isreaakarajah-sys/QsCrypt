@@ -164,12 +164,17 @@ object AppState {
 
     fun session(handle: Long): Session? = sessions.firstOrNull { it.handle == handle }
 
+    /** The open vaults come back to the Files app (after unlocking). */
+    fun notifyDocuments() {
+        app?.let { VaultDocuments.changed(it) }
+    }
+
     fun sessionFor(c: Container): Session? = sessions.firstOrNull { it.container.uri == c.uri }
 
     /** A vault was opened: register it, and continue its unfinished free-space fill. */
     fun opened(s: Session) {
         sessions.add(s)
-        app?.let { Fill.resumeFor(it, s) }
+        app?.let { Fill.resumeFor(it, s); VaultDocuments.changed(it) }
     }
 
     /** Flushes and closes one vault (its jobs are cancelled first). */
@@ -179,6 +184,7 @@ object AppState {
         Jobs.cancelFor(handle)
         QsCore.closeVolume(handle)
         sessions.removeAll { it.handle == handle }
+        app?.let { VaultDocuments.changed(it) }
         if (clip?.handle == handle) clip = null
         Thumbs.forget(handle)
         stack.removeAll { it.usesVault(handle) }
@@ -296,6 +302,8 @@ object AppState {
         }
         locked = true
         pinPassed = false
+        // The vaults leave the Files app with the lock.
+        app?.let { VaultDocuments.changed(it) }
         if (force || Prefs.closeVaultsOnLock) {
             // A job the user paused would keep its vault open indefinitely: stop it
             // (copies and the free-space fill resume later); running jobs finish first.

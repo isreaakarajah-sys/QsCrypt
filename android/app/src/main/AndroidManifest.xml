@@ -127,6 +127,17 @@
         </service>
 
         <!-- Hands this APK to the share sheet, and receives QR photos from the camera app. -->
+        <!-- Open vaults in the Files app and every app's file picker (only while open and unlocked). -->
+        <provider
+            android:name=".VaultDocuments"
+            android:authorities="${applicationId}.vaults"
+            android:exported="true"
+            android:grantUriPermissions="true"
+            android:permission="android.permission.MANAGE_DOCUMENTS">
+            <intent-filter>
+                <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+            </intent-filter>
+        </provider>
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.share"

@@ -95,6 +95,7 @@ fun noteUnlocked() {
     AppState.pinPassed = false
     if (Prefs.unlockAnimation) AppState.unlockAnim = true
     AppState.locked = false
+    AppState.notifyDocuments()
 }
 
 @Composable
