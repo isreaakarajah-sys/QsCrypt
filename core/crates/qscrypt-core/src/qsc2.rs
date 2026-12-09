@@ -110,6 +110,15 @@ pub struct Policy {
     /// recovery key), the app opens it read-only. Older versions refuse a
     /// header with this tag rather than ignore it.
     pub friends_read_only: bool,
+    /// Opens only on the device whose id hashes to this (see Context::device).
+    pub device: Option<[u8; 16]>,
+    /// View only: the app shows it but never saves a plain copy (no export,
+    /// no mounting) and hides it from screenshots.
+    pub view_only: bool,
+    /// A name shown over the content while it is viewed (the recipient's).
+    pub watermark: Option<String>,
+    /// Containers: the app records each opening in a log inside the container.
+    pub log_opens: bool,
 }
 
 impl Policy {
@@ -140,6 +149,19 @@ impl Policy {
         if self.friends_read_only {
             tlv(0x06, &[]);
         }
+        if let Some(d) = self.device {
+            tlv(0x07, &d);
+        }
+        if self.view_only {
+            tlv(0x08, &[]);
+        }
+        if let Some(w) = &self.watermark {
+            let b = w.as_bytes();
+            tlv(0x09, &b[..b.len().min(240)]);
+        }
+        if self.log_opens {
+            tlv(0x0A, &[]);
+        }
         out
     }
 
@@ -161,6 +183,10 @@ impl Policy {
                 (0x04, 2) => p.max_attempts = Some((v[0].max(1), Action::from_byte(v[1]).ok_or_else(bad)?)),
                 (0x05, 0) => p.auto_open = true,
                 (0x06, 0) => p.friends_read_only = true,
+                (0x07, 16) => p.device = Some(v.try_into().unwrap()),
+                (0x08, 0) => p.view_only = true,
+                (0x09, _) => p.watermark = Some(String::from_utf8_lossy(v).into_owned()),
+                (0x0A, 0) => p.log_opens = true,
                 // Unknown policies from a newer version: refuse rather than ignore.
                 _ if tag & 0x80 == 0 => return Err(Error::unsupported("a policy from a newer QsCrypt version")),
                 _ => {}
@@ -182,6 +208,8 @@ pub struct Context {
     /// Latest time the app has ever seen (clock rollback detection).
     pub max_seen: i64,
     pub online: bool,
+    /// This device's id, hashed by the app (for files bound to a device).
+    pub device: Option<[u8; 16]>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -235,6 +263,11 @@ impl Header {
 
     pub fn evaluate(&self, ctx: &Context) -> Verdict {
         let p = &self.policy;
+        if let Some(d) = p.device {
+            if ctx.device != Some(d) {
+                return Verdict::Refuse("device");
+            }
+        }
         if let Some(a) = p.offline_only {
             if ctx.online {
                 return act(a, "online");
@@ -1019,16 +1052,22 @@ mod tests {
     fn policies_are_authenticated_and_evaluated() {
         let b = RefBackend::with_fakes();
         let mut o = opts(Some(b"pw"));
-        o.policy = Policy { offline_only: Some(Action::Destroy), expires: Some((1_780_000_000, Action::Refuse)), open_once: true, max_attempts: Some((3, Action::Destroy)), auto_open: true, friends_read_only: true };
+        o.policy = Policy { offline_only: Some(Action::Destroy), expires: Some((1_780_000_000, Action::Refuse)), open_once: true, max_attempts: Some((3, Action::Destroy)), auto_open: true, friends_read_only: true, device: None, view_only: true, watermark: Some("لسامي".into()), log_opens: true };
         let f = enc(&o, b"x");
         let h = read_header(&mut &f[..]).unwrap();
         assert_eq!(h.policy, o.policy);
-        let ok = Context { now: 1_775_000_000, max_seen: 1_775_000_000, online: false };
+        let ok = Context { now: 1_775_000_000, max_seen: 1_775_000_000, online: false, device: None };
         assert_eq!(h.evaluate(&ok), Verdict::Allow);
         assert_eq!(h.evaluate(&Context { online: true, ..ok }), Verdict::Destroy("online"));
         assert_eq!(h.evaluate(&Context { now: 1_790_000_000, max_seen: 1_790_000_000, ..ok }), Verdict::Refuse("expired"));
         assert_eq!(h.evaluate(&Context { now: 1_771_000_000, max_seen: 1_776_000_000, ..ok }), Verdict::Refuse("clock"));
         assert_eq!(h.evaluate(&Context { now: 1_760_000_000, max_seen: 1_760_000_000, ..ok }), Verdict::Refuse("clock"), "before the file was made");
+        // Bound to a device: refused elsewhere, whatever else holds.
+        let mut bound = h.clone();
+        bound.policy = Policy { device: Some([7; 16]), ..Policy::default() };
+        assert_eq!(bound.evaluate(&ok), Verdict::Refuse("device"));
+        assert_eq!(bound.evaluate(&Context { device: Some([8; 16]), ..ok }), Verdict::Refuse("device"));
+        assert_eq!(bound.evaluate(&Context { device: Some([7; 16]), ..ok }), Verdict::Allow);
 
         // Removing a policy breaks the header MAC.
         let plen = le32(&f, 112) as usize;

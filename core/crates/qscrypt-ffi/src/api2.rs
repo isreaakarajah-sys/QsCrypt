@@ -107,6 +107,7 @@ pub fn call_bytes(method: &str, args: &str, blobs: &[Secret], fds: &[i32]) -> Op
             id.rename(c.args.get("name").str_or(""));
             Some(id.to_bytes().to_vec())
         }
+        "qsc.view" => qsc_view(&c).ok(),
         "volume.readRange" => api::read_range(c.args.get("handle").i64_or(0), c.args.get("path").str_or("/"), c.args.get("offset").u64_or(0), c.args.get("len").u64_or(0) as usize),
         _ => crate::api3::call_bytes(method, &c),
     }
@@ -186,7 +187,15 @@ fn password(c: &Call, pw_key: &str, kf_key: &str) -> Result<Secret> {
 pub(crate) fn context(c: &Call) -> Context {
     let x = c.args.get("context");
     let now = x.get("now").i64_or(now_unix());
-    Context { now, max_seen: x.get("maxSeen").i64_or(now), online: x.get("online").bool_or(false) }
+    let device = unhex(x.get("device").str_or("")).and_then(|v| <[u8; 16]>::try_from(v.as_slice()).ok());
+    Context { now, max_seen: x.get("maxSeen").i64_or(now), online: x.get("online").bool_or(false), device }
+}
+
+fn unhex(s: &str) -> Option<Vec<u8>> {
+    if s.len() % 2 != 0 || s.is_empty() {
+        return None;
+    }
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect()
 }
 
 pub(crate) fn identity(c: &Call) -> Result<SecretIdentity> {
@@ -269,7 +278,11 @@ fn policy_json(h: &Header) -> String {
         .uint("shared", h.shared as u64)
         .bool("openOnce", p.open_once)
         .bool("autoOpen", p.auto_open)
-        .bool("friendsReadOnly", p.friends_read_only);
+        .bool("friendsReadOnly", p.friends_read_only)
+        .bool("deviceBound", p.device.is_some())
+        .bool("viewOnly", p.view_only)
+        .bool("logOpens", p.log_opens)
+        .str("watermark", p.watermark.as_deref().unwrap_or(""));
     if let Some(a) = p.offline_only {
         o = o.str("offlineOnly", action_str(a));
     }
@@ -298,6 +311,10 @@ fn parse_policy(v: &Value) -> Policy {
         max_attempts: v.get("maxAttempts").as_i64().filter(|n| (1..=255).contains(n)).map(|n| (n as u8, parse_action(v.get("attemptsAction")).unwrap_or(Action::Destroy))),
         auto_open: v.get("autoOpen").bool_or(false),
         friends_read_only: v.get("friendsReadOnly").bool_or(false),
+        device: unhex(v.get("device").str_or("")).and_then(|d| <[u8; 16]>::try_from(d.as_slice()).ok()),
+        view_only: v.get("viewOnly").bool_or(false),
+        watermark: Some(v.get("watermark").str_or("").trim().to_string()).filter(|w| !w.is_empty()),
+        log_opens: v.get("logOpens").bool_or(false),
     }
 }
 
@@ -895,6 +912,46 @@ fn qsc_check(c: &Call) -> Result<String> {
     Ok(Obj::new().bool("ok", true).uint("version", 2).raw("policy", &policy_json(&h)).end())
 }
 
+/// Largest file shown from memory by qsc.view.
+const MAX_VIEW: u64 = 256 << 20;
+
+/// The plain content of a QsCrypt file, in memory only (view-only files and
+/// the in-app viewer). Policies and keys as for qsc.decrypt.
+fn qsc_view(c: &Call) -> Result<Vec<u8>> {
+    let mut input = reader(c, "in")?;
+    let h = qsc2::read_header(&mut input)?;
+    if !matches!(h.evaluate(&context(c)), Verdict::Allow) {
+        return Err(Error::invalid("policy"));
+    }
+    let u = unlock_and(c, |how| qsc2::unlock(backend(), &h, how))?;
+    if u.duress {
+        return Err(Error::WrongPassword);
+    }
+    let mut out = Vec::new();
+    let mut limited = LimitedWriter { inner: &mut out, left: MAX_VIEW };
+    qsc2::decrypt(backend(), &h, &u.file_key, &mut input, Some(&mut limited), &mut |_, _| true)?;
+    Ok(out)
+}
+
+struct LimitedWriter<'a> {
+    inner: &'a mut Vec<u8>,
+    left: u64,
+}
+
+impl std::io::Write for LimitedWriter<'_> {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        if b.len() as u64 > self.left {
+            return Err(std::io::Error::other("too large to view"));
+        }
+        self.left -= b.len() as u64;
+        self.inner.extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 fn qsc_decrypt(c: &Call, progress: &mut dyn FnMut(u64, u64) -> bool) -> Result<String> {
     let mut input = reader(c, "in")?;
     let mut head = [0u8; 16];
@@ -929,6 +986,10 @@ fn qsc_decrypt(c: &Call, progress: &mut dyn FnMut(u64, u64) -> bool) -> Result<S
     };
     if u.duress {
         return Ok(Obj::new().bool("ok", false).str("code", "duress").str("message", "wrong password").raw("policy", &policy_json(&h)).end());
+    }
+    // View only: never a plain copy on disk (the app shows it from memory, see qsc.view).
+    if h.policy.view_only && out_fd.is_some() {
+        return Ok(Obj::new().bool("ok", false).str("code", "view_only").str("message", "this file can only be viewed").raw("policy", &policy_json(&h)).end());
     }
     let d = match out_fd {
         Some(fd) => {
@@ -1012,6 +1073,34 @@ mod tests {
 
     fn s(b: &[u8]) -> Secret {
         Secret::from_slice(b)
+    }
+
+    #[test]
+    fn view_only_files_never_reach_the_disk() {
+        let (pa, pb, pc) = (tmp("v.txt"), tmp("v.qsc"), tmp("v.out"));
+        std::fs::write(&pa, b"for your eyes").unwrap();
+        let blobs = [s(b"pw")];
+        let (fa, fb) = (File::open(&pa).unwrap(), File::options().read(true).write(true).create(true).truncate(true).open(&pb).unwrap());
+        let r = call("qsc.encrypt", r#"{"in":0,"out":1,"size":13,"name":"v.txt","password":0,"policy":{"viewOnly":true,"watermark":"لسامي","device":"000102030405060708090a0b0c0d0e0f"}}"#, &blobs, &[fa.as_raw_fd(), fb.as_raw_fd()], &mut |_, _| true);
+        assert!(r.contains("\"ok\":true"), "{r}");
+        let fb = File::open(&pb).unwrap();
+        // Another device: refused.
+        let r = call("qsc.decrypt", r#"{"in":0,"password":0,"context":{"device":"ffffffffffffffffffffffffffffffff"}}"#, &blobs, &[fb.as_raw_fd()], &mut |_, _| true);
+        assert!(r.contains("\"reason\":\"device\""), "{r}");
+        let ctx = r#""context":{"device":"000102030405060708090a0b0c0d0e0f"}"#;
+        // This device: checked, but no plain copy written.
+        let fb = File::open(&pb).unwrap();
+        let fc = File::options().read(true).write(true).create(true).truncate(true).open(&pc).unwrap();
+        let r = call("qsc.decrypt", &format!(r#"{{"in":0,"out":1,"password":0,{ctx}}}"#), &blobs, &[fb.as_raw_fd(), fc.as_raw_fd()], &mut |_, _| true);
+        assert!(r.contains("view_only") && r.contains("\"watermark\":\"لسامي\""), "{r}");
+        assert_eq!(std::fs::metadata(&pc).unwrap().len(), 0);
+        // Shown from memory.
+        let fb = File::open(&pb).unwrap();
+        let got = call_bytes("qsc.view", &format!(r#"{{"in":0,"password":0,{ctx}}}"#), &blobs, &[fb.as_raw_fd()]).unwrap();
+        assert_eq!(got, b"for your eyes");
+        for p in [pa, pb, pc] {
+            let _ = std::fs::remove_file(p);
+        }
     }
 
     #[test]

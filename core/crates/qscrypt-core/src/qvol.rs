@@ -170,7 +170,7 @@ mod tests {
         let view = || Box::new(DiskView::whole(shared.clone(), false).unwrap());
 
         let h = read_header(view().as_mut()).unwrap();
-        assert_eq!(h.evaluate(&Context { now: now_unix(), max_seen: 0, online: true }), Verdict::Refuse("online"));
+        assert_eq!(h.evaluate(&Context { now: now_unix(), max_seen: 0, online: true, device: None }), Verdict::Refuse("online"));
         let opened = open(&b, view(), h.clone(), &Unlock::Password(b"vault pw"), false).unwrap();
         let mut fs = crate::fs::mount(Box::new(opened.volume.unwrap()), false, 0).unwrap();
         assert_eq!((fs.kind(), fs.label()), ("exFAT", "QsVault".to_string()));
