@@ -100,7 +100,8 @@ export const DisguiseView = {
     const kind = ref('');
     const custom = ref('');
     const busy = ref(false);
-    const known = computed(() => S.containers.filter((c) => c.kind !== 'usb' && c.path));
+    // Only QsCrypt containers can be disguised (others are recognised by their name).
+    const known = computed(() => S.containers.filter((c) => c.kind !== 'usb' && c.path && (!c.format || c.format === 'QsCrypt')));
     async function inspect() {
       kind.value = '';
       if (!path.value) return;
@@ -148,6 +149,13 @@ export const DisguiseView = {
       <div v-if="path && kind === 'unknown'" class="note coral" style="margin-top:10px"><i class="ic i-alert"></i><span>هذا الملف ليس حاوية QsCrypt.</span></div>
       <div v-if="open" class="note" style="margin-top:10px"><i class="ic i-lock"></i><span>الحاوية مفتوحة الآن: أقفلها أولاً.</span></div>
     </div>
+    <template v-if="!path || !(kind === 'container' || kind === 'carrier')">
+      <div class="grid2" style="margin-top:12px">
+        <div class="card dg-how"><div class="tile"><i class="ic i-edit"></i></div><div class="t-item-l">امتداد آخر</div><div class="t-small">تصير «خزنتي.qsv» مثلاً «رحلة.mp4» بأيقونة فيديو. لا يتغير فيها شيء، وQsCrypt يعرفها من محتواها لا من اسمها.</div></div>
+        <div class="card dg-how"><div class="tile"><i class="ic i-mask"></i></div><div class="t-item-l">داخل ملف حقيقي</div><div class="t-small">فيديو يُشغَّل أو صورة تُعرض أو PDF يُفتح كالمعتاد، وفي آخره الحاوية كاملة تُفتح في QsCrypt وحده.</div></div>
+      </div>
+      <div class="note" style="margin-top:12px"><i class="ic i-info"></i><span>لحاويات QsCrypt. اختر الحاوية أعلاه، أو من «خزناتي»: قائمة الحاوية ← تمويه.</span></div>
+    </template>
     <template v-if="path && (kind === 'container' || kind === 'carrier')">
       <div class="card" style="margin-top:12px">
         <div class="t-item-l">امتداد آخر</div>

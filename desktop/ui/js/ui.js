@@ -302,7 +302,7 @@ export const QsPassword = {
   },
   template: `<div class="qpw" :class="{focus, error, disabled, lg, shown: show, ok: matchState === 'ok', bad: matchState === 'bad'}">
     <div class="qpw-box">
-      <span class="qpw-tile"><i class="ic" :class="matchState === 'ok' ? 'i-check' : 'i-' + icon"></i></span>
+      <span class="qpw-tile" @mousedown.prevent="el && !disabled && el.focus()"><i class="ic" :class="matchState === 'ok' ? 'i-check' : 'i-' + icon"></i></span>
       <div ref="track" class="qpw-track" @mousedown="place">
         <input ref="el" :type="show ? 'text' : 'password'" :value="modelValue" :placeholder="placeholder" :disabled="disabled" dir="ltr"
           spellcheck="false" autocomplete="off" autocapitalize="off" :aria-label="placeholder || 'كلمة المرور'"

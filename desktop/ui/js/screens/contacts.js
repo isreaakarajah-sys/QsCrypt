@@ -139,7 +139,7 @@ export const Contacts = {
     <div v-else class="rows">
       <div v-for="c in list" :key="c.fingerprint" class="row click" @click="verify(c)" @contextmenu.prevent="menu($event, c)">
         <div class="tile" style="width:36px;height:36px;border-radius:50%"><span class="t-item">{{ c.name.slice(0, 1) }}</span></div>
-        <div class="tx"><div class="a">{{ c.name }}</div><div class="b" :class="c.card ? 'ltr' : ''" style="text-align:right">{{ c.card ? c.safety.slice(0, 23) + '…' : 'أُضيف بالبطاقة وجهاً لوجه' }}</div></div>
+        <div class="tx"><div class="a">{{ c.name }}</div><div class="b" :class="c.card ? 'ltr' : ''" style="text-align:right">{{ c.card ? (c.safety || '').slice(0, 23) + '…' : 'أُضيف بالبطاقة وجهاً لوجه' }}</div></div>
         <span v-if="c.verified" class="tag mint">موثوق</span>
         <button class="iconbtn" @click.stop="menu($event, c)"><i class="ic i-more"></i></button>
       </div>

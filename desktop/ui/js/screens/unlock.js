@@ -1,7 +1,7 @@
 // فتح حاوية: VeraCrypt, TrueCrypt, BitLocker and QsCrypt containers, from a
 // file of this PC, a partition of a USB drive, or a file inside an open vault.
 
-import { ref, computed, onMounted } from '../vendor/vue.esm-browser.prod.js';
+import { ref, computed, onMounted, watch } from '../vendor/vue.esm-browser.prod.js';
 import * as C from '../core.js';
 import { S, invoke } from '../core.js';
 import { addSharedKeys, hasPairKeys } from './protect.js';
@@ -89,6 +89,8 @@ export const Unlock = {
     const qsMode = ref('password'); // password | recovery | identity
     const busy = ref(false);
     const err = ref('');
+    // Typing again clears the last error (and the field's red).
+    watch(pw, () => { if (err.value) err.value = ''; });
     const exists = ref(true);
     const key = containerKey(props);
     const fav = computed(() => S.favorites[key] && S.favorites[key].hello);
