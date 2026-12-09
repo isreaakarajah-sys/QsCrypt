@@ -28,15 +28,53 @@ use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+/// One code holds a whole message (versions before 1.1 made these up to 2250
+/// bytes: QR version 40; they are still read).
 pub const MESSAGE_PREFIX: &str = "QSMSG1:";
-/// Sealed messages up to this size fit one QR code (version 40, level M,
-/// alphanumeric: 3391 characters of base45).
-pub const MAX_MESSAGE_BYTES: usize = 2250;
-/// A longer message is split over several QR codes of this many bytes at most
-/// ("QSMP1:<id>:<i>:<n>:" + base45), up to MAX_MESSAGE_PARTS of them.
+/// A longer message is split over several QR codes ("QSMP1:<id>:<i>:<n>:" +
+/// base45), up to MAX_MESSAGE_PARTS of them, read in any order. Parts of up
+/// to MAX_PART_BYTES are read (what older versions made); new ones are smaller,
+/// see Density.
 pub const MULTI_PREFIX: &str = "QSMP1:";
 pub const MAX_PART_BYTES: usize = 2200;
-pub const MAX_MESSAGE_PARTS: usize = 16;
+pub const MAX_MESSAGE_PARTS: usize = 99;
+
+/// How much one code of a message holds. Small codes are read easily (by a
+/// webcam, an old phone, a photo of a screen, a printout); large ones are
+/// fewer. A message that fits one part is a single "QSMSG1:" code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Density {
+    /// 500 bytes a code: about QR version 18.
+    Low,
+    /// 900 bytes a code: about QR version 22.
+    Normal,
+    /// 1500 bytes a code: about QR version 29.
+    High,
+}
+
+impl Density {
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "low" => Self::Low,
+            "high" => Self::High,
+            _ => Self::Normal,
+        }
+    }
+    pub fn part_bytes(self) -> usize {
+        match self {
+            Self::Low => 500,
+            Self::Normal => 900,
+            Self::High => 1500,
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Normal => "normal",
+            Self::High => "high",
+        }
+    }
+}
 /// Compressed text inside a message starts with these bytes (text never
 /// starts with NUL), then raw deflate.
 const PACKED: [u8; 3] = [0, b'Z', 1];
@@ -66,16 +104,23 @@ fn unpack_text(data: Vec<u8>) -> Result<Vec<u8>> {
 }
 
 /// The QR texts of a sealed message: one "QSMSG1:" code, or several parts.
-fn message_codes(sealed: &[u8]) -> Result<Vec<String>> {
-    if sealed.len() <= MAX_MESSAGE_BYTES {
+fn message_codes(sealed: &[u8], density: Density) -> Result<Vec<String>> {
+    codes_of(sealed, density.part_bytes())
+}
+
+/// Parts of at most `part` bytes, all about the same size.
+fn codes_of(sealed: &[u8], part: usize) -> Result<Vec<String>> {
+    if sealed.len() <= part {
         return Ok(vec![format!("{MESSAGE_PREFIX}{}", base45_encode(sealed))]);
     }
-    let n = sealed.len().div_ceil(MAX_PART_BYTES);
-    if n > MAX_MESSAGE_PARTS {
+    if sealed.len().div_ceil(part) > MAX_MESSAGE_PARTS {
         return Err(Error::invalid("too_long"));
     }
+    let size = sealed.len().div_ceil(sealed.len().div_ceil(part));
+    let chunks: Vec<&[u8]> = sealed.chunks(size).collect();
+    let n = chunks.len();
     let id: String = crate::random_bytes(4).ok_or_else(|| Error::Crypto("no randomness".into()))?.iter().map(|b| format!("{b:02X}")).collect();
-    Ok(sealed.chunks(MAX_PART_BYTES).enumerate().map(|(i, c)| format!("{MULTI_PREFIX}{id}:{}:{n}:{}", i + 1, base45_encode(c))).collect())
+    Ok(chunks.iter().enumerate().map(|(i, c)| format!("{MULTI_PREFIX}{id}:{}:{n}:{}", i + 1, base45_encode(c))).collect())
 }
 
 /// Parts found in `raw`, grouped by message: id -> (count, part number -> bytes).
@@ -1050,15 +1095,30 @@ fn msg_seal(c: &Call) -> Result<String> {
     let r = qsc2::encrypt(backend(), &opts, &meta, 0, &mut &packed[..], &mut out, &mut |_, _| true);
     wipe(&mut packed);
     r?;
-    let codes = match message_codes(&out) {
+    let density = Density::parse(c.args.get("density").str_or("normal"));
+    let codes = match message_codes(&out, density) {
         Ok(c) => c,
         Err(_) => {
-            let over = out.len() - MAX_PART_BYTES * MAX_MESSAGE_PARTS;
-            return Ok(Obj::new().bool("ok", false).str("code", "too_long").str("message", "the message does not fit 16 QR codes").uint("over", over as u64).end());
+            let over = out.len().saturating_sub(density.part_bytes() * MAX_MESSAGE_PARTS);
+            return Ok(Obj::new()
+                .bool("ok", false)
+                .str("code", "too_long")
+                .str("message", "the message does not fit 99 QR codes")
+                .uint("over", over as u64)
+                .uint("max", (density.part_bytes() * MAX_MESSAGE_PARTS) as u64)
+                .end());
         }
     };
     let parts = array(codes.iter().map(|t| escape(t)));
-    Ok(Obj::new().bool("ok", true).str("text", &codes.join("\n")).raw("parts", &parts).uint("bytes", out.len() as u64).uint("plain", text.len() as u64).end())
+    Ok(Obj::new()
+        .bool("ok", true)
+        .str("text", &codes.join("\n"))
+        .raw("parts", &parts)
+        .uint("bytes", out.len() as u64)
+        .uint("plain", text.len() as u64)
+        .str("density", density.name())
+        .uint("partBytes", density.part_bytes() as u64)
+        .end())
 }
 
 /// The base45 text after the prefix, wherever the prefix is in `raw`.
@@ -1764,8 +1824,31 @@ mod tests {
         let r = api2::call("msg.open", &format!("{{\"text\":{},\"password\":0}}", escape(parts[0])), &[pw.clone()], &[], &mut |_, _| true);
         assert!(r.contains("parts_missing") && r.contains("\"missing\":[2"), "{r}");
 
-        // Past 16 codes: refused.
-        let huge: Vec<u8> = (0..60000).map(|_| b"abcdefghijklmnopqrstuvwxyz0123456789"[(rnd() % 36) as usize]).collect();
+        // Past 16 codes (what older versions allowed): fine, in smaller codes.
+        let big: Vec<u8> = (0..30000).map(|_| b"abcdefghijklmnopqrstuvwxyz0123456789"[(rnd() % 36) as usize]).collect();
+        let r = api2::call("msg.seal", "{\"text\":0,\"password\":1}", &[Secret::from_slice(&big), pw.clone()], &[], &mut |_, _| true);
+        let all = r.split("\"text\":\"").nth(1).unwrap().split('"').next().unwrap().replace("\\n", "\n");
+        let parts: Vec<&str> = all.lines().collect();
+        assert!(parts.len() > 16 && parts.iter().all(|p| p.len() < 1400 + 30), "{} parts", parts.len());
+        let r = api2::call("msg.open", &format!("{{\"text\":{},\"password\":0}}", escape(&all)), &[pw.clone()], &[], &mut |_, _| true);
+        assert!(r.contains("\"ok\":true") && r.contains(std::str::from_utf8(&big[..40]).unwrap()), "{}", &r[..r.len().min(200)]);
+        // Each density: codes of its size, and they open.
+        for (d, most) in [("low", 500usize), ("high", 1500)] {
+            let r = api2::call("msg.seal", &format!("{{\"text\":0,\"password\":1,\"density\":\"{d}\"}}"), &[Secret::from_slice(&noisy), pw.clone()], &[], &mut |_, _| true);
+            assert!(r.contains(&format!("\"density\":\"{d}\"")), "{r}");
+            let all = r.split("\"text\":\"").nth(1).unwrap().split('"').next().unwrap().replace("\\n", "\n");
+            let sealed: Vec<u8> = message_parts(&all).into_values().next().unwrap().1.into_values().flatten().collect();
+            assert!(message_parts(&all).values().next().unwrap().1.values().all(|p| p.len() <= most));
+            let r = api2::call("msg.open", &format!("{{\"text\":{},\"password\":0}}", escape(&all)), &[pw.clone()], &[], &mut |_, _| true);
+            assert!(r.contains("\"ok\":true"), "{d}: {}", &r[..r.len().min(200)]);
+            // The same message as an older version made it (parts of 2200 bytes) still opens.
+            let old = codes_of(&sealed, MAX_PART_BYTES).unwrap().join("\n");
+            let r = api2::call("msg.open", &format!("{{\"text\":{},\"password\":0}}", escape(&old)), &[pw.clone()], &[], &mut |_, _| true);
+            assert!(r.contains("\"ok\":true"), "old parts: {}", &r[..r.len().min(200)]);
+        }
+
+        // Past 99 codes: refused.
+        let huge: Vec<u8> = (0..200_000).map(|_| b"abcdefghijklmnopqrstuvwxyz0123456789"[(rnd() % 36) as usize]).collect();
         let r = api2::call("msg.seal", "{\"text\":0,\"password\":1}", &[Secret::from_slice(&huge), pw], &[], &mut |_, _| true);
         assert!(r.contains("too_long"), "{}", &r[..r.len().min(200)]);
     }

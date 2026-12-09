@@ -731,7 +731,7 @@ function makeQr(text) {
   return qr;
 }
 
-function drawQr(qr, cell, margin) {
+function qrOnCanvas(qr, cell, margin) {
   const n = qr.getModuleCount();
   const size = (n + margin * 2) * cell;
   const c = document.createElement('canvas');
@@ -741,7 +741,15 @@ function drawQr(qr, cell, margin) {
   g.fillRect(0, 0, size, size);
   g.fillStyle = '#000';
   for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (qr.isDark(y, x)) g.fillRect((x + margin) * cell, (y + margin) * cell, cell, cell);
-  return c.toDataURL('image/png');
+  return c;
+}
+function drawQr(qr, cell, margin) {
+  return qrOnCanvas(qr, cell, margin).toDataURL('image/png');
+}
+
+/** A QR code drawn on a canvas, `cell` pixels a module. */
+export function qrCanvas(text, cell = 6, margin = 4) {
+  return qrOnCanvas(makeQr(text), cell, margin);
 }
 
 /** A QR picture (data: URL) for text, with the vendored generator. */
@@ -780,6 +788,96 @@ export async function readQrFromFile(path) {
     }
     return null;
   } catch { return null; }
+}
+
+/** Where the codes are in a small copy of a picture: blobs of dark cells,
+ *  joined across the gaps between modules but not across the white margin
+ *  around each code. Boxes in the copy's pixels, largest first. */
+function qrRegions(d) {
+  const W = d.width, H = d.height, S = 3;
+  const gw = Math.ceil(W / S), gh = Math.ceil(H / S);
+  const dark = new Uint16Array(gw * gh);
+  for (let y = 0; y < H; y++) {
+    const row = ((y / S) | 0) * gw;
+    for (let x = 0; x < W; x++) {
+      const i = (y * W + x) * 4;
+      if (d.data[i] * 299 + d.data[i + 1] * 587 + d.data[i + 2] * 114 < 110000) dark[row + ((x / S) | 0)]++;
+    }
+  }
+  const on = new Uint8Array(gw * gh);
+  for (let k = 0; k < on.length; k++) on[k] = dark[k] >= 2 ? 1 : 0;
+  // Close the gaps inside a code: grow each dark cell by two cells.
+  const grow = (src, horizontal) => {
+    const out = new Uint8Array(src.length);
+    for (let y = 0; y < gh; y++) for (let x = 0; x < gw; x++) {
+      let v = 0;
+      for (let t = -2; t <= 2 && !v; t++) {
+        const xx = horizontal ? x + t : x, yy = horizontal ? y : y + t;
+        if (xx >= 0 && yy >= 0 && xx < gw && yy < gh) v = src[yy * gw + xx];
+      }
+      out[y * gw + x] = v;
+    }
+    return out;
+  };
+  const m = grow(grow(on, true), false);
+  const seen = new Uint8Array(gw * gh), boxes = [], stack = [];
+  for (let k0 = 0; k0 < m.length; k0++) {
+    if (!m[k0] || seen[k0]) continue;
+    let x0 = gw, y0 = gh, x1 = 0, y1 = 0, n = 0;
+    stack.push(k0); seen[k0] = 1;
+    while (stack.length) {
+      const k = stack.pop(), x = k % gw, y = (k / gw) | 0;
+      n++; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+      for (const q of [k - 1, k + 1, k - gw, k + gw]) {
+        if (q < 0 || q >= m.length || seen[q] || !m[q]) continue;
+        if ((q === k - 1 && x === 0) || (q === k + 1 && x === gw - 1)) continue;
+        seen[q] = 1; stack.push(q);
+      }
+    }
+    const w = (x1 - x0 + 1) * S, h = (y1 - y0 + 1) * S;
+    if (w >= 24 && h >= 24 && w / h < 2.2 && h / w < 2.2 && n > 0.35 * (x1 - x0 + 1) * (y1 - y0 + 1)) boxes.push({ x: x0 * S, y: y0 * S, w, h });
+  }
+  return boxes.sort((p, q) => q.w * q.h - p.w * p.h).slice(0, 150);
+}
+
+/** Every QR code in a picture file: a sheet of a message's codes, a
+ *  screenshot with several. Each dark blob is read on its own at full size,
+ *  and the whole picture if that finds nothing. `onFound(count)` reports. */
+export async function readQrsFromFile(path, onFound) {
+  const found = [];
+  const add = (t) => { if (t && !found.includes(t)) { found.push(t); if (onFound) onFound(found.length); } };
+  try {
+    const bytes = new Uint8Array(await invoke('fs_read', { path, max: 64 << 20 }));
+    const img = await createImageBitmap(new Blob([bytes]));
+    const k = Math.min(1, 900 / Math.max(img.width, img.height));
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(img.width * k)); c.height = Math.max(1, Math.round(img.height * k));
+    const g = c.getContext('2d', { willReadFrequently: true });
+    g.drawImage(img, 0, 0, c.width, c.height);
+    const boxes = qrRegions(g.getImageData(0, 0, c.width, c.height));
+    const f = document.createElement('canvas');
+    const fg = f.getContext('2d', { willReadFrequently: true });
+    // A blob's box already has a margin (the cells it grew by); a little more,
+    // then exactly the box if that fails (a neighbour's edge in the crop).
+    const readBox = (b, padBy) => {
+      const pad = padBy * Math.max(b.w, b.h);
+      const x = Math.max(0, (b.x - pad) / k), y = Math.max(0, (b.y - pad) / k);
+      const w = Math.min(img.width - x, (b.w + 2 * pad) / k), h = Math.min(img.height - y, (b.h + 2 * pad) / k);
+      const s = Math.min(1, 1400 / Math.max(w, h));
+      f.width = Math.max(1, Math.round(w * s)); f.height = Math.max(1, Math.round(h * s));
+      fg.fillStyle = '#fff'; fg.fillRect(0, 0, f.width, f.height);
+      fg.drawImage(img, x, y, w, h, 0, 0, f.width, f.height);
+      const d = fg.getImageData(0, 0, f.width, f.height);
+      const r = window.jsQR(d.data, d.width, d.height, { inversionAttempts: 'dontInvert' });
+      return r && r.data ? r.data : null;
+    };
+    for (const b of boxes.length > 1 ? boxes : []) {
+      add(readBox(b, 0.04) || readBox(b, 0));
+      await new Promise((ok) => setTimeout(ok, 0));
+    }
+    if (!found.length) add(await readQrFromFile(path));
+  } catch { /* not a picture */ }
+  return found;
 }
 
 /** Packs keyfiles for the engine: (u32 length | bytes)* of each file's contents. */

@@ -37,6 +37,7 @@ export const Camera = {
     let pass = 0;
     const seen = new Set();
     const status = ref('');
+    const progress = ref(null);
     function scanLoop() {
       raf = requestAnimationFrame(scanLoop);
       const now = performance.now();
@@ -61,6 +62,7 @@ export const Camera = {
       // onCode may ask for more codes (a message over several codes): it
       // returns what to show meanwhile, and the camera keeps looking.
       const more = props.onCode ? props.onCode(r.data) : '';
+      if (more && typeof more === 'object') { status.value = more.text || ''; progress.value = more.n ? { n: more.n, have: new Set(more.have || []) } : null; return; }
       if (typeof more === 'string' && more) { status.value = more; if (navigator.vibrate) navigator.vibrate(30); return; }
       stop();
     }
@@ -82,7 +84,7 @@ export const Camera = {
       S.vaultChangedHandle = null; S.vaultChanged = (S.vaultChanged || 0) + 1;
       C.refreshInfo(s);
     }
-    return { props, video, err, ready, shots, flash, target, vaults, shoot, C, status };
+    return { props, video, err, ready, shots, flash, target, vaults, shoot, C, status, progress };
   },
   template: `<div class="vbar"><button class="back" @click="C.back()"><i class="ic i-back"></i></button>
     <div class="crumbs"><span class="c cur">{{ props.scan ? 'وجّه رمز QR إلى الكاميرا' : 'الكاميرا الآمنة' }}</span></div>
@@ -91,7 +93,10 @@ export const Camera = {
   <div class="camera" :class="{flash}">
     <video ref="video" muted playsinline></video>
     <div v-if="props.scan && ready" class="scanframe"></div>
-    <div v-if="props.scan && status" class="scanstatus">{{ status }}</div>
+    <div v-if="props.scan && (status || progress)" class="scanstatus" :class="{wide: progress}">
+      <div>{{ status }}</div>
+      <div v-if="progress" class="scancells"><i v-for="k in progress.n" :key="k" :class="{on: progress.have.has(k)}"></i></div>
+    </div>
     <div v-if="err" class="empty"><div class="tile"><i class="ic i-camera" style="width:26px;height:26px"></i></div><div class="t-title">الكاميرا</div><div class="t-body muted">{{ err }}</div></div>
   </div>
   <div v-if="!props.scan" class="foot" style="align-items:center;justify-content:center">
