@@ -226,6 +226,11 @@ object Prefs {
         get() = g.getBoolean("activated", false)
         set(v) = g.edit().putBoolean("activated", v).apply()
 
+    /** How much each code of a QR message holds: "low", "normal" or "high". */
+    var msgDensity: String
+        get() = g.getString("msg_density", "normal") ?: "normal"
+        set(v) = g.edit().putString("msg_density", v).apply()
+
     var activationFails: Int
         get() = g.getInt("act_fail", 0)
         set(v) = g.edit().putInt("act_fail", v).apply()

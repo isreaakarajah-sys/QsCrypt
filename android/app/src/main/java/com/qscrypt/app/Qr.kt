@@ -12,6 +12,7 @@ import com.google.zxing.LuminanceSource
 import com.google.zxing.RGBLuminanceSource
 import com.google.zxing.common.GlobalHistogramBinarizer
 import com.google.zxing.common.HybridBinarizer
+import com.google.zxing.multi.qrcode.QRCodeMultiReader
 import com.google.zxing.qrcode.QRCodeReader
 import com.google.zxing.qrcode.QRCodeWriter
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
@@ -75,6 +76,93 @@ object Qr {
             if (max(bitmap.width, bitmap.height) <= side) break
         }
         return null
+    }
+
+    /** Every QR code in a picture: a sheet of a message's codes, a screenshot of several. */
+    fun decodeAll(bitmap: Bitmap): List<String> {
+        val out = LinkedHashSet<String>()
+        val hints = mapOf(DecodeHintType.TRY_HARDER to true, DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE))
+        for (side in intArrayOf(4000, 2400, 1600)) {
+            val b = scaled(bitmap, side)
+            val px = IntArray(b.width * b.height)
+            b.getPixels(px, 0, b.width, 0, 0, b.width, b.height)
+            val src = RGBLuminanceSource(b.width, b.height, px)
+            for (bin in listOf(HybridBinarizer(src), GlobalHistogramBinarizer(src))) {
+                try {
+                    QRCodeMultiReader().decodeMultiple(BinaryBitmap(bin), hints).forEach { r -> r.text?.let { out.add(it) } }
+                } catch (_: Exception) {
+                }
+            }
+            if (out.isNotEmpty() || max(bitmap.width, bitmap.height) <= side) break
+        }
+        if (out.isEmpty()) decode(bitmap)?.let { out.add(it) }
+        return out.toList()
+    }
+
+    fun decodeAll(context: Context, uri: Uri): List<String> = runCatching {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        var sample = 1
+        while (max(bounds.outWidth, bounds.outHeight) / sample > 4000) sample *= 2
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        val bmp = context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) } ?: return emptyList()
+        decodeAll(bmp)
+    }.getOrDefault(emptyList())
+
+    /** All the codes of a message on one picture, numbered: to print, or to
+     *  send as one image (QsCrypt reads every code in it). */
+    fun sheet(parts: List<String>, title: String, subtitle: String): Bitmap {
+        val n = parts.size
+        val target = when {
+            n <= 12 -> 560
+            n <= 30 -> 420
+            else -> 300
+        }
+        val codes = parts.map { encode(it, target) }
+        val side = codes.maxOf { it.width }
+        val cols = when {
+            n <= 3 -> n
+            n <= 6 -> 3
+            n <= 16 -> 4
+            else -> 5
+        }
+        val rows = (n + cols - 1) / cols
+        val gap = 36
+        val label = 46
+        val head = 110
+        val w = cols * side + (cols + 1) * gap
+        val h = head + rows * (side + label) + (rows + 1) * gap
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = android.graphics.Canvas(out)
+        c.drawColor(android.graphics.Color.WHITE)
+        val ink = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFF0A2A20.toInt()
+            textSize = 34f
+            textAlign = android.graphics.Paint.Align.RIGHT
+            isFakeBoldText = true
+        }
+        c.drawText(title, (w - gap).toFloat(), 58f, ink)
+        ink.textSize = 22f
+        ink.isFakeBoldText = false
+        ink.color = 0xFF4A6458.toInt()
+        c.drawText(subtitle, (w - gap).toFloat(), 94f, ink)
+        val num = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFF0A2A20.toInt()
+            textSize = 26f
+            textAlign = android.graphics.Paint.Align.CENTER
+            typeface = android.graphics.Typeface.MONOSPACE
+            isFakeBoldText = true
+        }
+        codes.forEachIndexed { i, q ->
+            val col = i % cols
+            val row = i / cols
+            val x = w - gap - (col + 1) * side - col * gap
+            val y = head + gap + row * (side + label + gap)
+            c.drawBitmap(q, (x + (side - q.width) / 2).toFloat(), y.toFloat(), null)
+            c.drawText("${i + 1} / $n", (x + side / 2).toFloat(), (y + side + 32).toFloat(), num)
+            q.recycle()
+        }
+        return out
     }
 
     /** Reads a QR code from an image (a camera photo, a screenshot). */

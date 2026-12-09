@@ -20,12 +20,14 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -78,6 +80,11 @@ import java.util.concurrent.atomic.AtomicBoolean
  *
  * [accept] runs on a background thread for every code read; the first one
  * it accepts goes to [onResult], on the main thread.
+ *
+ * With [more] (a message over several codes, shown in turn on the other
+ * device), every new code goes to it on the main thread instead: it returns
+ * what to show while the scanner keeps looking, or null when the last code
+ * is in, which then goes to [onResult].
  */
 @Composable
 fun QrScanner(
@@ -87,11 +94,15 @@ fun QrScanner(
     onResult: (String) -> Unit,
     onDismiss: () -> Unit,
     onSystemCamera: (() -> Unit)? = null,
+    more: ((String) -> ScanProgress?)? = null,
 ) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        ScannerBody(title, hint, accept, onResult, onDismiss, onSystemCamera)
+        ScannerBody(title, hint, accept, onResult, onDismiss, onSystemCamera, more)
     }
 }
+
+/** Codes of a message read so far: a line of text and which of [count] are in. */
+data class ScanProgress(val text: String, val count: Int, val have: Set<Int>)
 
 @Composable
 private fun ScannerBody(
@@ -101,6 +112,7 @@ private fun ScannerBody(
     onResult: (String) -> Unit,
     onDismiss: () -> Unit,
     onSystemCamera: (() -> Unit)?,
+    more: ((String) -> ScanProgress?)?,
 ) {
     val context = LocalContext.current
     val owner = androidx.compose.ui.platform.LocalLifecycleOwner.current
@@ -123,6 +135,8 @@ private fun ScannerBody(
     }
     val currentAccept by rememberUpdatedState(accept)
     val currentResult by rememberUpdatedState(onResult)
+    val currentMore by rememberUpdatedState(more)
+    var progress by remember { mutableStateOf<ScanProgress?>(null) }
 
     LaunchedEffect(Unit) {
         if (!granted) {
@@ -133,6 +147,8 @@ private fun ScannerBody(
     DisposableEffect(granted) {
         if (!granted) return@DisposableEffect onDispose {}
         val done = AtomicBoolean(false)
+        // Codes already handed over: one shown in turn comes round again.
+        val seen = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())
         val worker = Executors.newSingleThreadExecutor()
         val main = ContextCompat.getMainExecutor(context)
         val reader = FrameReader()
@@ -149,10 +165,30 @@ private fun ScannerBody(
             try {
                 if (!done.get()) {
                     val text = reader.read(image)
-                    if (text != null && currentAccept(text) && done.compareAndSet(false, true)) {
-                        main.execute {
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            currentResult(text)
+                    if (text != null && currentAccept(text)) {
+                        if (currentMore == null) {
+                            if (done.compareAndSet(false, true)) {
+                                main.execute {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    currentResult(text)
+                                }
+                            }
+                        } else if (seen.add(text)) {
+                            main.execute {
+                                val collect = currentMore
+                                if (!done.get()) {
+                                    val p = collect?.invoke(text)
+                                    if (p == null) {
+                                        if (done.compareAndSet(false, true)) {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            currentResult(text)
+                                        }
+                                    } else {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        progress = p
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -209,18 +245,27 @@ private fun ScannerBody(
                     drawLine(Qs.brass, Offset(x, y), Offset(x, y + dy * arm), stroke, StrokeCap.Round)
                 }
             }
-            Text(
-                hint,
-                style = T.small.copy(color = Color.White),
-                textAlign = TextAlign.Center,
-                modifier = Modifier
+            val p = progress
+            Column(
+                Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .padding(horizontal = 28.dp, vertical = 36.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(Color(0x99000000))
                     .padding(12.dp),
-            )
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(p?.text ?: hint, style = T.small.copy(color = Color.White), textAlign = TextAlign.Center)
+                if (p != null && p.count > 1) {
+                    Spacer(Modifier.height(8.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                        for (k in 1..p.count) {
+                            Box(Modifier.weight(1f).height(5.dp).clip(RoundedCornerShape(3.dp)).background(if (k in p.have) Qs.mint else Color(0x33FFFFFF)))
+                        }
+                    }
+                }
+            }
         } else {
             Column(Modifier.align(Alignment.Center).padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 QsIcon(R.drawable.ic_camera, Qs.brass, 40.dp)

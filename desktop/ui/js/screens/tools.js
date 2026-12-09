@@ -683,7 +683,7 @@ export const Messages = {
     // (QsCrypt reads every code in it).
     async function sheet() {
       const parts = out.value.parts, n = parts.length;
-      const codes = parts.map((t) => C.qrCanvas(t, 5, 4));
+      const codes = parts.map((t) => C.qrCanvas(t, n > 30 ? 4 : 5, 4));
       const side = Math.max(...codes.map((c) => c.width));
       const cols = n <= 3 ? n : n <= 6 ? 3 : n <= 16 ? 4 : 5;
       const rows = Math.ceil(n / cols), gap = 36, label = 46, head = 110;
