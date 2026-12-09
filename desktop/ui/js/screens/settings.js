@@ -46,6 +46,7 @@ export const Settings = {
       <div class="row"><i class="ic i-clock"></i><div class="tx"><div class="a">القفل التلقائي</div><div class="b">بعد مدة دون استخدام QsCrypt</div></div><qs-select v-model="g.autoLockMs" :options="AUTOLOCK" style="width:130px" @update:model-value="save"></qs-select></div>
       <set-row icon="monitor" title="القفل عند قفل ويندوز" sub="Win+L، أو السكون، أو شاشة القفل" v-model="g.lockOnWindowsLock" @update:model-value="save"></set-row>
       <set-row icon="vault" title="إقفال الخزنات مع قفل التطبيق" sub="تُغلق كل الخزنات وتُفصل الأقراص عند القفل" v-model="g.closeVaultsOnLock" @update:model-value="save"></set-row>
+      <set-row icon="unlock" title="حركة فتح الخزنة" sub="يدور الشعار كقفل خزنة مع تكّات خافتة عند فتح التطبيق" :model-value="g.unlockAnimation !== false" @update:model-value="g.unlockAnimation = $event; save()"></set-row>
       <div class="row"><i class="ic i-history"></i><div class="tx"><div class="a">إقفال الخزنات عند ترك الحاسوب</div><div class="b">لا لمس للفأرة ولوحة المفاتيح في كل ويندوز</div></div><qs-select v-model="g.idleCloseMinutes" :options="IDLE" style="width:130px" @update:model-value="save"></qs-select></div>
     </div>
 

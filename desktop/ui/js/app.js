@@ -19,6 +19,7 @@ import { Tools, QscEncrypt, QscOpen, Stego, Messages, Bench, BackupView, VaultTo
 import { Calculator } from './screens/calc.js';
 import { Camera } from './screens/camera.js';
 import { CardView, ReplyView, QrImg } from './screens/card.js';
+import { UnlockAnim } from './screens/unlockanim.js';
 
 const VIEWS = { Unlock, Vault, Viewer, NewVolume, AttemptsLog, LockSettings, About, Identity, Link, QscEncrypt, QscOpen, Stego, Messages, Bench, BackupView, VaultTools, Camera, Card: CardView, Reply: ReplyView };
 const TABS = { home: Home, drives: Drives, contacts: Contacts, tools: Tools, settings: Settings };
@@ -119,7 +120,7 @@ const Toasts = {
 };
 
 const Root = {
-  components: { TitleBar, Dialogs, Toasts, QsMenu, JobsPanel, Splash, Activation, LockSetup, LockScreen, Calculator },
+  components: { TitleBar, Dialogs, Toasts, QsMenu, JobsPanel, Splash, Activation, LockSetup, LockScreen, Calculator, UnlockAnim },
   setup() {
     const current = computed(() => {
       const t = C.top();
@@ -147,6 +148,7 @@ const Root = {
     <calculator v-else-if="S.screen === 'calc'"></calculator>
     <div v-else class="boot"></div>
     <div v-if="S.dragging && S.screen === 'main'" class="dropzone"><div><i class="ic i-download"></i><span>{{ S.dropLabel || 'أفلت الملفات هنا' }}</span></div></div>
+    <unlock-anim v-if="S.unlockAnim"></unlock-anim>
     <toasts></toasts>
     <dialogs></dialogs>
     <qs-menu></qs-menu>

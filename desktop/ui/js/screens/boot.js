@@ -4,6 +4,7 @@ import { ref, computed, onMounted, onBeforeUnmount } from '../vendor/vue.esm-bro
 import * as C from '../core.js';
 import { S, invoke } from '../core.js';
 import { afterSplash, afterActivation, enterApp } from '../app.js';
+import { playUnlock } from './unlockanim.js';
 
 // ------------------------------------------------------------------ fonts
 
@@ -282,6 +283,8 @@ export const LockScreen = {
         if (which) {
           g.failCount = 0; g.lockUntil = 0; C.saveGlobal();
           pin.value = '';
+          pw.value = '';
+          playUnlock();
           await enterApp(which === 'duress' ? 'decoy' : 'main');
           return;
         }

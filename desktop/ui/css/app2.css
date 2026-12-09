@@ -258,3 +258,16 @@ html:not(.fonts) .splash .verse .txt { font-size: 28px; }
 .pwfoot .strength { flex: 1; }
 .pwfoot .caps { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--brass-hi); margin-inline-start: auto; }
 .capsbadge { flex: 0 0 auto; font: 11px/1 var(--f-mono); color: var(--brass-hi); border: 1px solid #c9a45a66; border-radius: 5px; padding: 3px 5px; }
+
+/* --------------------------------------------------------------- unlock animation */
+.unlockanim { position: fixed; inset: 0; z-index: 900; display: grid; place-items: center; background: radial-gradient(circle at 50% 46%, #10241d 0%, var(--base-deep, #061410) 62%); pointer-events: all; }
+.ua-shell { position: relative; width: 260px; height: 260px; display: grid; place-items: center; }
+.ua-gears { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.ua-g { fill: #c9a45a1f; stroke: #c9a45a88; stroke-width: 1.2; transform-box: fill-box; transform-origin: center; }
+.ua-ring { position: absolute; width: 132px; height: 132px; border-radius: 50%; border: 1px solid #c9a45a55; box-shadow: 0 0 0 7px #c9a45a10, 0 0 40px #c9a45a2a inset; background: repeating-conic-gradient(from 0deg, #c9a45a55 0 1deg, transparent 1deg 15deg); -webkit-mask: radial-gradient(circle, transparent 56px, #000 57px); mask: radial-gradient(circle, transparent 56px, #000 57px); }
+.ua-dial { position: relative; width: 104px; height: 104px; }
+.ua-half { position: absolute; inset: 0; }
+.ua-half img { width: 100%; height: 100%; filter: drop-shadow(0 0 16px #c9a24a66); }
+.ua-half.l { clip-path: inset(0 50% 0 0); }
+.ua-half.r { clip-path: inset(0 0 0 50%); }
+.ua-mark { position: absolute; top: -14px; left: 50%; width: 3px; height: 10px; margin-left: -1.5px; border-radius: 2px; background: var(--brass-hi); box-shadow: 0 0 8px var(--brass); }
