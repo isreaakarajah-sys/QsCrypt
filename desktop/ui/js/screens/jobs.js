@@ -8,12 +8,10 @@ import { S, invoke } from '../core.js';
 export const JobsPanel = {
   setup() {
     const list = computed(() => S.jobs);
-    const pct = (j) => (j.total ? Math.min(100, Math.round((j.done / j.total) * 100)) : 0);
+    const pct = (j) => C.jobStats(j).pct;
     const speed = (j) => {
-      const sec = (Date.now() - j.started) / 1000;
-      if (sec < 1 || !j.done) return '';
-      const bps = j.done / sec;
-      const left = j.total > j.done ? (j.total - j.done) / bps : 0;
+      const { bps, left } = C.jobStats(j);
+      if (!bps) return '';
       return `${C.size(bps)}/ث` + (left > 2 ? ' · متبقٍ ' + C.duration(left) : '');
     };
     const state = (j) => ({ running: 'جارية', paused: 'متوقفة مؤقتاً', done: 'اكتملت', failed: 'فشلت', cancelled: 'أُلغيت' }[j.state]);

@@ -445,7 +445,8 @@ export async function saveAs({ defaultPath = '', title = 'حفظ باسم', filt
 export function startJob(title, work, { kind = 'copy', total = 0, quiet = false } = {}) {
   const job = reactive({ id: newJobId(), title, kind, done: 0, total, state: 'running', error: '', detail: '', started: Date.now(), result: null });
   S.jobs.unshift(job);
-  const off = onProgress(job.id, (d, t) => { job.done = job.base + d; if (t && !job.fixedTotal) job.total = Math.max(job.total, job.base + t); });
+  job.samples = markRaw([]);
+  const off = onProgress(job.id, (d, t) => { job.done = job.base + d; if (t && !job.fixedTotal) job.total = Math.max(job.total, job.base + t); sampleJob(job); });
   job.base = 0;
   const p = (async () => {
     try {
@@ -469,6 +470,31 @@ export function startJob(title, work, { kind = 'copy', total = 0, quiet = false 
   job.promise = markRaw(p);
   return job;
 }
+/** Remembers (time, bytes) about twice a second, for the speed of the last seconds. */
+export function sampleJob(job) {
+  const now = Date.now(), a = job.samples;
+  if (!a) return;
+  if (!a.length || now - a[a.length - 1].t >= 400) a.push({ t: now, d: job.done });
+  while (a.length > 2 && now - a[0].t > 8000) a.shift();
+}
+
+/** Percent, bytes per second (over the last seconds) and seconds left of a job. */
+export function jobStats(job) {
+  const pct = job.total ? Math.min(100, Math.floor((job.done / job.total) * 100)) : 0;
+  const a = job.samples || [];
+  let bps = 0;
+  if (job.state === 'running' && a.length >= 2) {
+    const first = a[0], dt = (Date.now() - first.t) / 1000;
+    if (dt > 0.5) bps = Math.max(0, (job.done - first.d) / dt);
+  }
+  if (!bps && job.state === 'running') {
+    const sec = (Date.now() - job.started) / 1000;
+    if (sec >= 1 && job.done) bps = job.done / sec;
+  }
+  const left = bps && job.total > job.done ? (job.total - job.done) / bps : 0;
+  return { pct, bps, left };
+}
+
 export async function pauseJob(job, paused) { job.state = paused ? 'paused' : 'running'; await invoke('job_pause', { job: job.id, paused }); }
 export async function cancelJob(job) { job.state = 'cancelled'; await invoke('job_cancel', { job: job.id }); }
 export const runningJobs = () => S.jobs.filter((j) => j.state === 'running' || j.state === 'paused');

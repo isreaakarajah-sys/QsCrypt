@@ -70,7 +70,7 @@ export const Camera = {
       const r = await C.callWithBody('fs.put', { handle: s.handle, path: C.joinPath(dir, name), data: 0 }, new Uint8Array(await blob.arrayBuffer()));
       if (!r.ok) { C.fail(r.error); return; }
       shots.value++;
-      S.vaultChanged = (S.vaultChanged || 0) + 1;
+      S.vaultChangedHandle = null; S.vaultChanged = (S.vaultChanged || 0) + 1;
       C.refreshInfo(s);
     }
     return { props, video, err, ready, shots, flash, target, vaults, shoot, C };

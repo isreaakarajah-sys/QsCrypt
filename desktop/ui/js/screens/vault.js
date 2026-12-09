@@ -14,12 +14,19 @@ export function importInto(s, destDir, paths) {
   if (s.info.readOnly) { C.fail('الخزنة مفتوحة للقراءة فقط.'); return null; }
   const title = paths.length === 1 ? `إضافة «${C.baseName(paths[0])}»` : `إضافة ${C.count(paths.length, ['عنصر', 'عنصرين', 'عناصر', 'عنصراً'])}`;
   return C.startJob(title, async (job) => {
+    // Shown in the vault itself while it runs: the rows being added, and the progress.
+    job.handle = s.handle;
+    job.destDir = destDir;
+    job.pending = paths.map((p) => ({ dest: C.joinPath(destDir, C.baseName(p)), name: C.baseName(p), dir: false, size: 0 }));
+    job.detail = 'تحضير القائمة…';
     // What to copy: files, and folders with everything in them.
     const plan = [];
     for (const p of paths) {
       const st = await invoke('fs_stat', { path: p });
       if (!st.exists) continue;
       const name = C.baseName(p);
+      const top = job.pending.find((x) => x.dest === C.joinPath(destDir, name));
+      if (top) { top.dir = !!st.dir; top.size = st.dir ? 0 : st.size; }
       if (!st.dir) { plan.push({ src: p, dest: C.joinPath(destDir, name), size: st.size }); continue; }
       plan.push({ dir: true, dest: C.joinPath(destDir, name) });
       const w = await invoke('fs_walk', { path: p, max: 200000 });
@@ -32,15 +39,28 @@ export function importInto(s, destDir, paths) {
     }
     job.total = plan.reduce((a, x) => a + (x.size || 0), 0);
     job.fixedTotal = true;
+    job.count = plan.filter((x) => !x.dir).length;
+    job.files = 0;
+    // The list of the vault follows: a refresh after each item, at most ~3 a second.
+    let last = 0, later = null;
+    const refresh = (now = false) => {
+      clearTimeout(later);
+      const run = () => { last = Date.now(); vaultChanged(s.handle); };
+      if (now || Date.now() - last > 350) run(); else later = setTimeout(run, 350);
+    };
     let policy = ''; // '' ask | replace | skip | keep
     let done = 0, files = 0;
     for (const it of plan) {
       if (job.state === 'cancelled') break;
+      while (job.state === 'paused') await C.sleep(200);
       if (it.dir) {
         const r = C.parseJson(await invoke('vault_mkdir', { handle: s.handle, path: it.dest }));
         if (!r.ok && r.code !== 'exists') throw Object.assign(new Error(C.errorText(r.code, r.message)), { text: `«${C.baseName(it.dest)}»: ${C.errorText(r.code, r.message)}` });
+        refresh();
         continue;
       }
+      job.current = it.dest;
+      job.currentSize = it.size;
       job.base = done;
       job.detail = C.baseName(it.src);
       let dest = it.dest, overwrite = false;
@@ -62,12 +82,24 @@ export function importInto(s, destDir, paths) {
       }
       done += it.size;
       files++;
+      job.files = files;
       job.done = done;
+      job.pending = job.pending.filter((x) => x.dest !== it.dest);
+      refresh();
     }
-    S.vaultChanged = (S.vaultChanged || 0) + 1;
+    clearTimeout(later);
+    job.current = '';
+    job.pending = [];
+    vaultChanged(s.handle);
     C.refreshInfo(s);
     return { files };
   }, { kind: 'import' });
+}
+
+/** Lists showing this vault read it again (all vaults when no handle is given). */
+export function vaultChanged(handle) {
+  S.vaultChangedHandle = handle ?? null;
+  S.vaultChanged = (S.vaultChanged || 0) + 1;
 }
 
 async function freeVaultName(handle, path) {
@@ -168,7 +200,7 @@ export function pasteInto(clip, s, destDir) {
       }
     }
     if (clip.op === 'cut') S.clip = null;
-    S.vaultChanged = (S.vaultChanged || 0) + 1;
+    vaultChanged();
     C.refreshInfo(s);
     if (from !== s) C.refreshInfo(from);
   }, { kind: 'copy' });
@@ -242,8 +274,9 @@ export const Vault = {
       return list;
     });
 
-    async function load() {
+    async function load(keepSel = false) {
       if (!s.value) return;
+      const before = sel.value;
       loading.value = true;
       try {
         const r = C.parseJson(await invoke('vault_list', { handle: props.handle, path: path.value }));
@@ -252,11 +285,35 @@ export const Vault = {
         else err.value = C.errorText(r.code, r.message);
       } catch (e) { err.value = C.hostError(e); }
       finally { loading.value = false; }
-      sel.value = new Set();
+      sel.value = keepSel ? new Set([...before].filter((n) => entries.value.some((e) => e.name === n))) : new Set();
     }
     watch(path, () => { found.value = null; query.value = ''; load(); });
-    watch(() => S.vaultChanged, load);
-    onMounted(load);
+    watch(() => S.vaultChanged, () => { if (S.vaultChangedHandle == null || S.vaultChangedHandle === props.handle) load(true); });
+    onMounted(() => load());
+
+    // Imports into this vault, running now: their progress, and the rows on their way into this folder.
+    const imports = computed(() => S.jobs.filter((j) => j.kind === 'import' && j.handle === props.handle && (j.state === 'running' || j.state === 'paused')));
+    const incoming = computed(() => {
+      const have = new Set(entries.value.map((e) => e.name.toLowerCase()));
+      const out = [];
+      for (const j of imports.value) {
+        for (const x of j.pending || []) {
+          if (C.parentPath(x.dest) !== path.value || have.has(x.name.toLowerCase())) continue;
+          const cur = j.current && (j.current === x.dest || j.current.startsWith(x.dest + '/'));
+          const own = cur && !x.dir && j.currentSize ? Math.min(100, Math.floor(((j.done - (j.base || 0)) / j.currentSize) * 100)) : null;
+          out.push({ ...x, job: j, cur, own });
+        }
+      }
+      return out;
+    });
+    const jobLine = (j) => {
+      const st = C.jobStats(j);
+      const parts = [`${st.pct}%`, `${C.size(j.done)} / ${C.size(j.total)}`];
+      if (j.count > 1) parts.push(`${j.files || 0} من ${j.count} ملف`);
+      if (st.bps) parts.push(`${C.size(st.bps)}/ث`);
+      if (st.left > 1) parts.push('متبقٍ ' + C.duration(st.left));
+      return parts.join(' · ');
+    };
 
     const crumbs = computed(() => {
       const parts = path.value.split('/').filter(Boolean);
@@ -308,6 +365,8 @@ export const Vault = {
       const got = await C.pickFiles({ title: 'اختر ملفات لإضافتها إلى الخزنة' });
       if (got.length) importInto(s.value, path.value, got);
     }
+    // Adding in one step: the files dialog opens straight away (a folder has its own button).
+    const addOne = addFiles;
     async function addFolder() {
       const got = await C.pickFolder('اختر مجلداً لإضافته إلى الخزنة');
       if (got) importInto(s.value, path.value, [got]);
@@ -432,7 +491,7 @@ export const Vault = {
       return [i.format, i.ea, i.prf, i.fs].filter(Boolean).join(' · ');
     });
     const childCount = (e) => '';
-    return { S, s, path, entries, loading, err, sel, sorted, crumbs, cd, up, click, openItem, addFiles, addFolder, saveSelected, newFolder, rename, remove, copy, paste, query, search, searching, found,
+    return { S, s, path, entries, loading, err, sel, sorted, crumbs, cd, up, click, openItem, addFiles, addFolder, addOne, imports, incoming, jobLine, saveSelected, newFolder, rename, remove, copy, paste, query, search, searching, found,
       rowMenu, moreMenu, items, used, pct, fmtLine, C, childCount, mountSession, unmountSession, full,
       addMenu: (ev) => openMenu(ev, [{ label: 'ملفات…', icon: 'file', action: addFiles }, { label: 'مجلد كامل…', icon: 'folder', action: addFolder }, !S.info.elevated ? null : { label: 'السحب والإفلات لا يعمل والبرنامج يعمل كمدير', icon: 'info', disabled: true }]),
       clearSearch: () => { query.value = ''; found.value = null; } };
@@ -447,7 +506,8 @@ export const Vault = {
     <qs-field v-model="query" icon="search" placeholder="بحث في كل المجلدات" style="width:200px;height:34px" @enter="search"></qs-field>
     <button v-if="!s.info.readOnly" class="iconbtn" title="مجلد جديد" @click="newFolder"><i class="ic i-folderplus"></i></button>
     <button v-if="S.clip && !s.info.readOnly" class="iconbtn on" :title="'لصق ' + S.clip.items.length" @click="paste"><i class="ic i-paste"></i></button>
-    <button v-if="!s.info.readOnly" class="btn primary sm" style="margin-inline-start:4px" @click="addMenu"><i class="ic i-plus"></i>إضافة</button>
+    <button v-if="!s.info.readOnly" class="iconbtn" title="إضافة مجلد كامل بكل ما فيه" @click="addFolder"><i class="ic i-folder"></i></button>
+    <button v-if="!s.info.readOnly" class="btn primary sm" style="margin-inline-start:4px" title="اختر ملفات، أو اسحبها وأفلتها هنا (والمجلدات أيضاً)" @click="addOne"><i class="ic i-plus"></i>إضافة</button>
     <button class="iconbtn" title="المزيد" @click="moreMenu"><i class="ic i-more"></i></button>
   </div>
   <div class="vinfo">
@@ -464,6 +524,16 @@ export const Vault = {
     </div>
     <button class="btn secondary sm" @click="C.closeSession(s)"><i class="ic i-lock"></i>أقفل</button>
   </div>
+  <div v-for="j in imports" :key="j.id" class="importbar">
+    <i class="ic s18 i-plus"></i>
+    <div class="grow" style="min-width:0">
+      <div class="t-item ell">{{ j.title }}<span v-if="j.state === 'paused'" class="tag outline" style="margin-inline-start:8px">متوقفة مؤقتاً</span></div>
+      <qs-progress :done="j.done" :total="j.total" style="margin:6px 0 4px"></qs-progress>
+      <div class="t-mono ell">{{ jobLine(j) }}<template v-if="j.detail"> · {{ j.detail }}</template></div>
+    </div>
+    <button class="iconbtn" :title="j.state === 'paused' ? 'متابعة' : 'إيقاف مؤقت'" @click="C.pauseJob(j, j.state !== 'paused')"><i class="ic s16" :class="j.state === 'paused' ? 'i-play' : 'i-pause'"></i></button>
+    <button class="btn ghost sm" style="color:var(--coral)" @click="C.cancelJob(j)"><i class="ic i-close"></i>إلغاء</button>
+  </div>
   <div class="flist" @mousedown.self="sel = new Set()">
     <div class="fhead"><span></span><span class="sortable" @click="S.prefs.sortBy='name'">الاسم</span><span style="text-align:right">الحجم</span><span style="text-align:right">آخر تعديل</span></div>
     <div v-if="err" class="note coral" style="margin:10px"><i class="ic i-alert"></i><span>{{ err }}</span></div>
@@ -473,7 +543,13 @@ export const Vault = {
       <span class="s">{{ e.dir ? '' : C.size(e.size) }}</span>
       <span class="d">{{ C.date(e.mtime) }}</span>
     </div>
-    <div v-if="!sorted.length && !loading && !err" class="empty">
+    <div v-for="x in incoming" :key="'in:' + x.dest" class="frow incoming" :title="'قيد الإضافة: ' + x.name">
+      <i class="ic" :class="[C.ICON[C.kindOf(x.name, x.dir)], C.kindOf(x.name, x.dir)]"></i>
+      <span class="n">{{ x.name }}<span class="t-mono" style="margin-inline-start:8px">{{ x.cur ? (x.own != null ? 'تُضاف الآن · ' + x.own + '%' : 'تُضاف الآن…') : 'في الانتظار' }}</span><i class="inbar" v-if="x.cur && x.own != null" :style="{width: x.own + '%'}"></i></span>
+      <span class="s">{{ x.dir ? '' : C.size(x.size) }}</span>
+      <span class="d"></span>
+    </div>
+    <div v-if="!sorted.length && !incoming.length && !loading && !err" class="empty">
       <div class="tile"><i class="ic" :class="found ? 'i-search' : 'i-folder'" style="width:26px;height:26px"></i></div>
       <div class="t-title">{{ found ? 'لا نتائج' : 'المجلد فارغ' }}</div>
       <div v-if="!found && !s.info.readOnly" class="t-body muted" style="margin-top:4px">اسحب الملفات من المستكشف وأفلتها هنا، أو اضغط «إضافة».</div>

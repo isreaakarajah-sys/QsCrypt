@@ -202,3 +202,11 @@ html:not(.fonts) .splash .verse .txt { font-size: 28px; }
 .btn .busy-dot { display: inline-flex; align-items: center; gap: 5px; margin-inline-start: 6px; font-size: 11px; color: var(--brass-hi); }
 .btn .busy-dot::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--brass); animation: busy-pulse 1s ease-in-out infinite; }
 @keyframes busy-pulse { 50% { opacity: .25; transform: scale(.7); } }
+
+/* Imports into the open vault: progress above the list, rows on their way in. */
+.importbar { display: flex; align-items: center; gap: 10px; margin: 0 0 10px; padding: 10px 14px; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--surface2); }
+.importbar > .ic { color: var(--brass); }
+.ell { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.frow.incoming { opacity: .62; cursor: default; }
+.frow.incoming .n { position: relative; }
+.frow.incoming .inbar { position: absolute; inset-inline-start: 0; bottom: -3px; height: 2px; background: var(--brass); border-radius: 2px; transition: width .3s; }
