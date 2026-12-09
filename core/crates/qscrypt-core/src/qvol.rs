@@ -138,6 +138,94 @@ pub fn destroy(backend: &dyn Backend, disk: &mut dyn Disk) -> Result<()> {
     disk.flush()
 }
 
+// ---------------------------------------------------------------- the owner's seal
+
+/// The owner's seal: a signature over a digest of the whole encrypted data
+/// area, kept in the random padding at the end of both header areas. The
+/// owner's app makes it again after each of the owner's changes; any other
+/// change (by a contact with full control, or by anyone with the key and
+/// other software) leaves a seal that no longer matches, and the app says so.
+/// The digest is of the ciphertext, so it needs no key and reads the
+/// container once.
+pub const SEAL_AT: u64 = AREA - 512;
+const SEAL_MAGIC: &[u8; 8] = b"QSSEAL1\0";
+const SEAL_LEN: usize = 8 + 32 + 64 + 8 + 64;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Seal {
+    pub signer: [u8; 32],
+    pub digest: [u8; 64],
+    pub counter: u64,
+    pub signature_valid: bool,
+}
+
+/// A hash chain over the encrypted data area (between the two header areas).
+pub fn digest(backend: &dyn Backend, disk: &mut dyn Disk, progress: &mut dyn FnMut(u64, u64) -> bool) -> Result<[u8; 64]> {
+    let size = disk.len() / 512 * 512;
+    if size < 2 * AREA {
+        return Err(Error::corrupt("container too small"));
+    }
+    let data = size - 2 * AREA;
+    let mut h = backend.sha512(&[b"QsCrypt seal v1", &data.to_le_bytes()]);
+    let mut buf = vec![0u8; 1 << 20];
+    let mut at = 0u64;
+    while at < data {
+        let n = ((data - at) as usize).min(buf.len());
+        disk.read_at(AREA + at, &mut buf[..n])?;
+        h = backend.sha512(&[&h, &buf[..n]]);
+        at += n as u64;
+        if !progress(at, data) {
+            return Err(Error::Cancelled);
+        }
+    }
+    Ok(h)
+}
+
+fn seal_message(signer: &[u8; 32], digest: &[u8; 64], counter: u64) -> Vec<u8> {
+    let mut m = Vec::with_capacity(SEAL_LEN);
+    m.extend_from_slice(SEAL_MAGIC);
+    m.extend_from_slice(signer);
+    m.extend_from_slice(digest);
+    m.extend_from_slice(&counter.to_le_bytes());
+    m
+}
+
+/// Signs the current content (both header areas get the seal).
+pub fn write_seal(backend: &dyn Backend, disk: &mut dyn Disk, signer: &crate::identity::SecretIdentity, digest: &[u8; 64]) -> Result<u64> {
+    let header = read_header(disk)?;
+    if header.raw.len() as u64 > SEAL_AT {
+        return Err(Error::unsupported("no room for a seal in this header"));
+    }
+    let counter = read_seal(backend, disk).map_or(1, |s| s.counter + 1);
+    let public = signer.public.ed25519;
+    let mut rec = seal_message(&public, digest, counter);
+    let sig = signer.sign(backend, &rec)?;
+    rec.extend_from_slice(&sig);
+    let size = disk.len() / 512 * 512;
+    disk.write_at(SEAL_AT, &rec)?;
+    disk.write_at(size - AREA + SEAL_AT, &rec)?;
+    disk.flush()?;
+    Ok(counter)
+}
+
+/// The seal, if there is one (the first header area's, else the copy's).
+pub fn read_seal(backend: &dyn Backend, disk: &mut dyn Disk) -> Option<Seal> {
+    let size = disk.len() / 512 * 512;
+    for at in [SEAL_AT, size.checked_sub(AREA)? + SEAL_AT] {
+        let mut r = [0u8; SEAL_LEN];
+        if disk.read_at(at, &mut r).is_err() || &r[..8] != SEAL_MAGIC {
+            continue;
+        }
+        let signer: [u8; 32] = r[8..40].try_into().ok()?;
+        let digest: [u8; 64] = r[40..104].try_into().ok()?;
+        let counter = u64::from_le_bytes(r[104..112].try_into().ok()?);
+        let sig: [u8; 64] = r[112..176].try_into().ok()?;
+        let signature_valid = backend.ed25519_verify(&signer, &r[..112], &sig);
+        return Some(Seal { signer, digest, counter, signature_valid });
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

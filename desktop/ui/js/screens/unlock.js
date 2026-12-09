@@ -31,7 +31,14 @@ export async function addSession(handle, props, extra = {}) {
     C.rememberContainer({ key, kind: props.usb ? 'usb' : 'file', path: props.path || '', name: s.title, size: props.size || 0, format: s.info.format, ea: s.info.ea, fs: s.info.fs, where: props.usb ? props.usb.where : '', carrier: !!props.carrier });
   }
   const pol = C.sessionPolicy(s);
+  s.carrier = props.carrier || null;
   if (pol.viewOnly) C.updateScreenProtection();
+  if (pol.owner && !props.inside) {
+    // What it is now, to know at locking time whether it changed; and the check against the owner's seal.
+    const g = await new C.Call('vault.generation').put('handle', s.handle).run();
+    s.generation0 = g.ok ? g.json.generation : 0;
+    C.verifySeal(s, props.usb ? { usb: props.usb } : { path: props.path, carrier: props.carrier });
+  }
   // Its last allowed opening: usable now, destroyed when it is locked.
   if (props.path && !props.usb && !props.inside && C.countOpening({ ...pol, fileId: pol.fileId })) {
     s.destroyOnClose = props.path;

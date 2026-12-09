@@ -571,6 +571,49 @@ export async function policyDestroy(path, r) {
   if (r && r.code === 'policy' && r.json && r.json.action === 'destroy') await destroyFile(path, 'أُتلف الملف حسب سياسته');
 }
 
+// ------------------------------------------------------------------ the owner's seal
+
+const sealSrc = (c, where, mode) => (where.usb ? c.srcUsb(where.usb) : c.src(where.path, mode, where.carrier || null));
+
+/** The owner signs the container's content as it is now (it must be closed). */
+export async function sealContainer(where, quiet = false) {
+  const id = await secretRead('identity');
+  if (!id) return false;
+  const job = startJob('توقيع الحاوية باسمك', async (job) => {
+    const r = await sealSrc(new Call('qvol.seal').blob('identity', id), where, 'rw').run({ job: job.id });
+    check(r);
+    return {};
+  }, { kind: 'encrypt', quiet: true });
+  await job.promise;
+  if (job.state === 'done' && !quiet) toast('وُقّعت تغييراتك على الحاوية', 'ok');
+  return job.state === 'done';
+}
+
+/** Checks an open vault against its owner's seal (in the background). */
+export async function verifySeal(s, where) {
+  const pol = sessionPolicy(s);
+  if (!pol.owner) return;
+  const before = S.vaultChanged || 0;
+  s.seal = { checking: true };
+  try {
+    const r = await sealSrc(new Call('qvol.verify'), where, 'r').run({ progress: () => {} });
+    if (!r.ok) { s.seal = null; return; }
+    // Changed here meanwhile: the check no longer says anything.
+    if ((S.vaultChanged || 0) !== before && S.vaultChangedHandle === s.handle) { s.seal = null; return; }
+    s.seal = r.json;
+  } catch { s.seal = null; }
+}
+
+/** Whether this PC's identity is the container's owner. */
+export async function isOwner(s) {
+  const pol = sessionPolicy(s);
+  if (!pol.owner) return false;
+  const id = await secretRead('identity');
+  if (!id) return false;
+  const r = await new Call('id.public').blob('identity', id).run();
+  return r.ok && (r.json.signKey || '').toLowerCase() === pol.owner.toLowerCase();
+}
+
 /** The protection policy of an open vault (QsCrypt containers). */
 export function sessionPolicy(s) { return (s && s.info && s.info.extra && s.info.extra.policy) || {}; }
 export const isViewOnly = (s) => !!sessionPolicy(s).viewOnly;
@@ -582,6 +625,15 @@ export async function updateScreenProtection() {
 }
 
 export async function closeSession(s, { quiet = false } = {}) {
+  // The owner's changes are sealed once the vault is closed.
+  let reseal = false;
+  if (sessionPolicy(s).owner && !s.inside) {
+    try {
+      const g = await new Call('vault.generation').put('handle', s.handle).run();
+      const gen = g.ok ? g.json.generation : s.generation0;
+      reseal = gen !== s.generation0 && (await isOwner(s));
+    } catch { reseal = false; }
+  }
   try {
     if (s.mount) await invoke('unmount_vault', { handle: s.handle, force: true });
     await invoke('vault_close', { handle: s.handle });
@@ -591,6 +643,7 @@ export async function closeSession(s, { quiet = false } = {}) {
   if (i >= 0) S.sessions.splice(i, 1);
   if (isViewOnly(s)) updateScreenProtection();
   if (s.destroyOnClose) await destroyFile(s.destroyOnClose, 'أُتلفت الحاوية: كانت تلك آخر مرة تُفتح فيها.');
+  else if (reseal) sealContainer(s.usb ? { usb: s.usb } : { path: s.path, carrier: s.carrier });
   S.stack = S.stack.filter((v) => !(v.props && v.props.handle === s.handle));
   if (!quiet) toast(`أُقفلت «${s.title}»`);
 }

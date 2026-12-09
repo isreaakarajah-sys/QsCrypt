@@ -125,6 +125,8 @@ pub struct Policy {
     /// Destroyed after this many successful openings (counted by the app on
     /// each device; 1 is the same as open_once).
     pub max_opens: Option<u16>,
+    /// Containers: the owner's Ed25519 key; changes not sealed by it are shown.
+    pub owner: Option<[u8; 32]>,
 }
 
 impl Policy {
@@ -171,6 +173,9 @@ impl Policy {
         if let Some(n) = self.max_opens {
             tlv(0x0B, &n.to_le_bytes());
         }
+        if let Some(k) = self.owner {
+            tlv(0x0C, &k);
+        }
         out
     }
 
@@ -197,6 +202,7 @@ impl Policy {
                 (0x09, _) => p.watermark = Some(String::from_utf8_lossy(v).into_owned()),
                 (0x0A, 0) => p.log_opens = true,
                 (0x0B, 2) => p.max_opens = Some(u16::from_le_bytes([v[0], v[1]]).max(1)),
+                (0x0C, 32) => p.owner = Some(v.try_into().unwrap()),
                 // Unknown policies from a newer version: refuse rather than ignore.
                 _ if tag & 0x80 == 0 => return Err(Error::unsupported("a policy from a newer QsCrypt version")),
                 _ => {}
@@ -1098,7 +1104,7 @@ mod tests {
     fn policies_are_authenticated_and_evaluated() {
         let b = RefBackend::with_fakes();
         let mut o = opts(Some(b"pw"));
-        o.policy = Policy { offline_only: Some(Action::Destroy), expires: Some((1_780_000_000, Action::Refuse)), open_once: true, max_attempts: Some((3, Action::Destroy)), auto_open: true, friends_read_only: true, device: None, view_only: true, watermark: Some("لسامي".into()), log_opens: true, max_opens: Some(3) };
+        o.policy = Policy { offline_only: Some(Action::Destroy), expires: Some((1_780_000_000, Action::Refuse)), open_once: true, max_attempts: Some((3, Action::Destroy)), auto_open: true, friends_read_only: true, device: None, view_only: true, watermark: Some("لسامي".into()), log_opens: true, max_opens: Some(3), owner: Some([5; 32]) };
         let f = enc(&o, b"x");
         let h = read_header(&mut &f[..]).unwrap();
         assert_eq!(h.policy, o.policy);

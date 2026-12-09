@@ -1822,6 +1822,43 @@ mod tests {
     }
 
     #[test]
+    fn the_owner_seal_shows_changes_by_others() {
+        let pc = tmp("sealed.qsv");
+        let owner = api2::call_bytes("id.generate", "{\"name\":\"O\"}", &[], &[]).unwrap();
+        let other = api2::call_bytes("id.generate", "{\"name\":\"X\"}", &[], &[]).unwrap();
+        let r = api2::call("id.public", "{\"identity\":0}", &[Secret::from_slice(&owner)], &[], &mut |_, _| true);
+        let sign_key = field(&r, "signKey").to_string();
+        let pw = Secret::from_slice(b"pw");
+        let f = File::options().read(true).write(true).create(true).truncate(true).open(&pc).unwrap();
+        let r = api2::call("volume.create", &format!("{{\"src\":{{\"fd\":0}},\"format\":\"qscrypt\",\"size\":{},\"password\":0,\"fs\":\"fat\",\"quick\":true,\"policy\":{{\"owner\":\"{sign_key}\"}}}}", 4 << 20), &[pw.clone()], &[f.as_raw_fd()], &mut |_, _| true);
+        assert!(r.contains("\"ok\":true"), "{r}");
+        let verify = || {
+            let f = File::open(&pc).unwrap();
+            api2::call("qvol.verify", "{\"src\":{\"fd\":0}}", &[], &[f.as_raw_fd()], &mut |_, _| true)
+        };
+        let seal = |id: &[u8]| {
+            let f = File::options().read(true).write(true).open(&pc).unwrap();
+            api2::call("qvol.seal", "{\"src\":{\"fd\":0},\"identity\":0}", &[Secret::from_slice(id)], &[f.as_raw_fd()], &mut |_, _| true)
+        };
+        assert!(verify().contains("\"sealed\":false"));
+        assert!(seal(&owner).contains("\"ok\":true"));
+        assert!(verify().contains("\"intact\":true"), "{}", verify());
+        // Someone else cannot seal it.
+        assert!(seal(&other).contains("\"ok\":false"));
+        // A change by anyone: seen, until the owner seals again.
+        let f = File::options().read(true).write(true).open(&pc).unwrap();
+        let r = api2::call("volume.open", "{\"src\":{\"fd\":0},\"password\":0}", &[pw.clone()], &[f.as_raw_fd()], &mut |_, _| true);
+        let h = handle(&r);
+        put(h, "/changed.txt", b"by a friend");
+        api::close_volume(h);
+        let v = verify();
+        assert!(v.contains("\"intact\":false") && v.contains("\"sameContent\":false"), "{v}");
+        assert!(seal(&owner).contains("\"counter\":2"));
+        assert!(verify().contains("\"intact\":true"));
+        let _ = std::fs::remove_file(pc);
+    }
+
+    #[test]
     fn a_container_carried_by_a_video() {
         let (pc, pv, po, pu) = (tmp("box.qsv"), tmp("clip.mp4"), tmp("clip2.mp4"), tmp("back.qsv"));
         let pw = Secret::from_slice(b"pw");

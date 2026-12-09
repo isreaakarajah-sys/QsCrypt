@@ -81,6 +81,9 @@ pub fn call(method: &str, args: &str, blobs: &[Secret], fds: &[i32], progress: &
         "usb.partition" => usb_partition(&c),
         "usb.info" => usb_info(&c),
         "inplace.probe" => inplace_probe(&c),
+        "qvol.seal" => qvol_seal(&c, progress),
+        "qvol.verify" => qvol_verify(&c, progress),
+        "vault.generation" => Ok(Obj::new().bool("ok", true).uint("generation", api::generation(c.args.get("handle").i64_or(0)).load(Ordering::SeqCst)).end()),
         "inplace.begin" => inplace_begin(&c),
         "inplace.run" => inplace_run(&c, progress),
         "qsc.inspect" => qsc_inspect(&c),
@@ -289,6 +292,7 @@ fn policy_json(h: &Header) -> String {
         .bool("viewOnly", p.view_only)
         .bool("logOpens", p.log_opens)
         .uint("maxOpens", p.max_opens.unwrap_or(0) as u64)
+        .str("owner", &p.owner.map(|k| hex(&k)).unwrap_or_default())
         .str("watermark", p.watermark.as_deref().unwrap_or(""));
     if let Some(a) = p.offline_only {
         o = o.str("offlineOnly", action_str(a));
@@ -322,6 +326,7 @@ fn parse_policy(v: &Value) -> Policy {
         view_only: v.get("viewOnly").bool_or(false),
         watermark: Some(v.get("watermark").str_or("").trim().to_string()).filter(|w| !w.is_empty()),
         log_opens: v.get("logOpens").bool_or(false),
+        owner: unhex(v.get("owner").str_or("")).and_then(|d| <[u8; 32]>::try_from(d.as_slice()).ok()),
         max_opens: v.get("maxOpens").as_i64().filter(|n| (1..=65535).contains(n)).map(|n| n as u16),
     }
 }
@@ -820,6 +825,43 @@ fn drive_json(handle: i64, shared: &SharedDisk, info: &DriveInfo) -> Result<Stri
         .str("kind", whole_kind)
         .raw("partitions", &array(items.into_iter()))
         .end())
+}
+
+// ---------------------------------------------------------------- the owner's seal
+
+/// The owner seals the container's current content (after the owner's changes).
+fn qvol_seal(c: &Call, progress: &mut dyn FnMut(u64, u64) -> bool) -> Result<String> {
+    let me = identity(c)?;
+    let (mut disk, ro) = source(c, false)?;
+    if ro {
+        return Err(Error::ReadOnly);
+    }
+    let header = qvol::read_header(disk.as_mut())?;
+    if header.policy.owner != Some(me.public.ed25519) {
+        return Err(Error::invalid("only the owner seals this container"));
+    }
+    let d = qvol::digest(backend(), disk.as_mut(), progress)?;
+    let counter = qvol::write_seal(backend(), disk.as_mut(), &me, &d)?;
+    Ok(Obj::new().bool("ok", true).uint("counter", counter).end())
+}
+
+/// Whether the content is still as its owner last sealed it.
+fn qvol_verify(c: &Call, progress: &mut dyn FnMut(u64, u64) -> bool) -> Result<String> {
+    let (mut disk, _) = source(c, true)?;
+    let header = qvol::read_header(disk.as_mut())?;
+    let Some(owner) = header.policy.owner else {
+        return Ok(Obj::new().bool("ok", true).bool("owned", false).end());
+    };
+    let seal = qvol::read_seal(backend(), disk.as_mut());
+    let mut o = Obj::new().bool("ok", true).bool("owned", true).str("owner", &hex(&owner)).bool("sealed", seal.is_some());
+    if let Some(s) = seal {
+        let d = qvol::digest(backend(), disk.as_mut(), progress)?;
+        let intact = s.signature_valid && s.signer == owner && s.digest == d;
+        o = o.bool("intact", intact).bool("signatureValid", s.signature_valid).bool("byOwner", s.signer == owner).bool("sameContent", s.digest == d).uint("counter", s.counter);
+    } else {
+        o = o.bool("intact", false);
+    }
+    Ok(o.end())
 }
 
 // ---------------------------------------------------------------- encrypting a partition in place

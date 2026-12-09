@@ -14,7 +14,7 @@ export function newProtection() {
     duress: false, duressPassword: '', recovery: false, sign: false,
     recipients: [], includeMe: true, friendsReadOnly: false,
     device: false, viewOnly: false, watermark: false, watermarkText: '', logOpens: false,
-    pad: false, opens: false, opensN: '3',
+    pad: false, opens: false, opensN: '3', ownerSeal: false, ownerKey: '',
   });
 }
 
@@ -37,6 +37,7 @@ export function policyOf(p) {
     o.watermark = (p.watermarkText || '').trim() || names || 'نسخة خاصة';
   }
   if (p.logOpens) o.logOpens = true;
+  if (p.ownerSeal && p.ownerKey) o.owner = p.ownerKey;
   if (p.opens && !p.openOnce) o.maxOpens = Math.min(1000, Math.max(1, parseInt(p.opensN, 10) || 3));
   return o;
 }
@@ -142,6 +143,7 @@ export function summary(p) {
   if (p.watermark) out.push('علامة مائية');
   if (p.logOpens) out.push('سجل فتح');
   if (p.pad) out.push('الحجم مخفي');
+  if (p.ownerSeal) out.push('توقيع المالك');
   if (p.opens && !p.openOnce) out.push(`يُتلف بعد ${p.opensN} مرات فتح`);
   return out;
 }
@@ -175,7 +177,14 @@ export const ProtectionEditor = {
       if (i >= 0) p.recipients.splice(i, 1); else p.recipients.push(c);
     };
     const chosen = (c) => props.p.recipients.some((x) => x.fingerprint === c.fingerprint);
-    return { props, contacts, mineCount, toggle, pick, chosen };
+    const setOwner = async (v) => {
+      if (!v) { props.p.ownerSeal = false; return; }
+      const me = await myPublic();
+      if (!me || !me.signKey) { C.fail('تحتاج هويتك أولاً (من «جهات الاتصال»).'); return; }
+      props.p.ownerKey = me.signKey.toLowerCase();
+      props.p.ownerSeal = true;
+    };
+    return { props, contacts, mineCount, toggle, pick, chosen, setOwner };
   },
   template: `<div class="rows">
     <div class="row" style="align-items:flex-start">
@@ -204,6 +213,7 @@ export const ProtectionEditor = {
     <set-row v-if="!props.p.openOnce" icon="eye" title="عدد مرات فتح محدد" :sub="props.p.opens ? 'يُتلف بعد ' + props.p.opensN + ' مرات فتح على الجهاز الواحد' : 'يُتلف بعد عدد تختاره من مرات الفتح'" :model-value="props.p.opens" @update:model-value="toggle('opens')">
       <template #below><div v-if="props.p.opens" style="display:flex;gap:8px;align-items:center;margin-top:8px" @click.stop><qs-field v-model="props.p.opensN" mono style="width:90px;height:34px" inputmode="numeric"></qs-field><span class="t-small">مرات</span></div></template>
     </set-row>
+    <set-row v-if="!props.file" icon="shield" title="توقيع صاحب الحاوية" sub="تُوقَّع تغييراتك عند الإقفال؛ وأي تعديل لم توقّعه أنت يظهر تنبيهاً عند الفتح" :model-value="props.p.ownerSeal" @update:model-value="setOwner"></set-row>
     <set-row v-if="!props.file" icon="log" title="سجل فتح داخل الحاوية" sub="يُسجَّل وقت كل فتح والجهاز داخل الحاوية نفسها" :model-value="props.p.logOpens" @update:model-value="props.p.logOpens = $event"></set-row>
     <set-row icon="wifioff" title="لا يُفتح مع إنترنت" sub="للحالات الحساسة جداً" :model-value="props.p.offlineOnly" @update:model-value="toggle('offlineOnly')"></set-row>
     <set-row icon="clock" title="صلاحية محددة" :sub="props.p.expiry ? 'ينتهي بعد ' + props.p.expiryDays + ' يوم' : 'لا يُفتح بعد مدة تختارها'" :model-value="props.p.expiry" @update:model-value="toggle('expiry')">

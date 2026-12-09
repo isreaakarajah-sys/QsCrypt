@@ -535,6 +535,12 @@ export const Vault = {
     </div>
     <button class="btn secondary sm" @click="C.closeSession(s)"><i class="ic i-lock"></i>أقفل</button>
   </div>
+  <div v-if="s.seal && s.seal.owned && !s.seal.checking" class="note" :class="s.seal.intact ? 'mint' : 'coral'" style="margin:0 0 10px">
+    <i class="ic" :class="s.seal.intact ? 'i-shield' : 'i-alert'"></i>
+    <span v-if="s.seal.intact">موقّعة من صاحبها ولم تُعدَّل منذ توقيعه.</span>
+    <span v-else-if="!s.seal.sealed">صاحب هذه الحاوية لم يوقّعها بعد.</span>
+    <span v-else>عُدّلت هذه الحاوية بعد آخر توقيع من صاحبها{{ s.seal.byOwner === false ? '، والتوقيع ليس منه' : '' }}. تحقّق ممن غيّرها.</span>
+  </div>
   <div v-for="j in imports" :key="j.id" class="importbar">
     <i class="ic s18 i-plus"></i>
     <div class="grow" style="min-width:0">

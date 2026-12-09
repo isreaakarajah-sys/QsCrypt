@@ -115,6 +115,8 @@ export const NewVolume = {
       }
       const key = created.json.recovery;
       if (key) { busy.value = null; await showRecoveryKey(key, bl.value ? 'القرص' : 'الحاوية'); }
+      // The owner's first seal, before anything else changes it.
+      if (qs.value && prot.ownerSeal && prot.ownerKey) await C.sealContainer(props.usb ? { usb: props.usb } : { path: f.path }, true);
       if (meOnly.value && !prot.includeMe) {
         busy.value = null;
         C.rememberContainer({ key: C.fileKey(f.path), kind: 'file', path: f.path, name: C.baseName(f.path), size: bytes.value, format: format.value });
