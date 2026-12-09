@@ -1858,6 +1858,37 @@ mod tests {
         let _ = std::fs::remove_file(pc);
     }
 
+    /// Where the time of an import goes: writing (progress) or the flush after it.
+    #[test]
+    #[ignore]
+    fn import_timing() {
+        for fs in ["exfat", "fat", "ntfs"] {
+            let (p, h) = volume(&format!("timing-{fs}.hc"), 600, fs);
+            let src = tmp(&format!("timing-{fs}.bin"));
+            std::fs::write(&src, pattern(200 << 20, 9)).unwrap();
+            let f = File::open(&src).unwrap();
+            let t0 = std::time::Instant::now();
+            let mut at_full = None;
+            let mut calls = 0u32;
+            let r = api::import_file(h, f.as_raw_fd(), 200 << 20, "/big.bin", false, &mut |d, t| {
+                calls += 1;
+                if d >= t && at_full.is_none() {
+                    at_full = Some(t0.elapsed());
+                }
+                true
+            });
+            let total = t0.elapsed();
+            assert!(r.contains("\"ok\":true"), "{r}");
+            eprintln!("{fs}: progress reached 100% at {:?}, import returned at {:?} ({calls} progress calls)", at_full, total);
+            let t1 = std::time::Instant::now();
+            let _ = api::list(h, "/");
+            eprintln!("{fs}: list after import {:?}", t1.elapsed());
+            api::close_volume(h);
+            let _ = std::fs::remove_file(p);
+            let _ = std::fs::remove_file(src);
+        }
+    }
+
     #[test]
     fn a_container_carried_by_a_video() {
         let (pc, pv, po, pu) = (tmp("box.qsv"), tmp("clip.mp4"), tmp("clip2.mp4"), tmp("back.qsv"));

@@ -56,6 +56,7 @@ export function importInto(s, destDir, paths) {
       if (it.dir) {
         const r = C.parseJson(await invoke('vault_mkdir', { handle: s.handle, path: it.dest }));
         if (!r.ok && r.code !== 'exists') throw Object.assign(new Error(C.errorText(r.code, r.message)), { text: `«${C.baseName(it.dest)}»: ${C.errorText(r.code, r.message)}` });
+        if (r.ok) tellDrive(s, it.dest, 'create', true);
         refresh();
         continue;
       }
@@ -85,6 +86,7 @@ export function importInto(s, destDir, paths) {
       job.files = files;
       job.done = done;
       job.pending = job.pending.filter((x) => x.dest !== it.dest);
+      tellDrive(s, dest, overwrite ? 'update' : 'create');
       refresh();
     }
     clearTimeout(later);
@@ -94,6 +96,11 @@ export function importInto(s, destDir, paths) {
     C.refreshInfo(s);
     return { files };
   }, { kind: 'import' });
+}
+
+/** A mounted vault changed from the app: an open Explorer window on its drive shows it at once. */
+export function tellDrive(s, path, kind, dir = false, from = null) {
+  if (s && s.mount) invoke('mount_notify', { handle: s.handle, path, dir, kind, from }).catch(() => {});
 }
 
 /** Lists showing this vault read it again (all vaults when no handle is given). */
@@ -225,13 +232,16 @@ export async function mountSession(s) {
     html: '', select: { options: letters.map((l) => ({ value: l, label: l })) },
     buttons: [{ label: 'إلغاء', value: null, kind: 'secondary' }, ...letters.slice(0, 3).map((l) => ({ label: 'تركيب ' + l, value: l, kind: l === letters[0] ? 'primary' : 'secondary' }))],
   });
-  if (!v) return;
+  if (!v || s.mounting) return;
+  s.mounting = true;
+  const t0 = Date.now();
   try {
     const letter = await invoke('mount_vault', { handle: s.handle, letter: v, readOnly: !!s.info.readOnly });
     s.mount = letter;
-    C.toast(`الخزنة متاحة الآن كقرص ${letter}`, 'ok');
+    const sec = (Date.now() - t0) / 1000;
+    C.toast(`الخزنة متاحة الآن كقرص ${letter}` + (sec >= 2 ? ` (خلال ${sec.toFixed(1)} ث)` : ''), 'ok');
     invoke('mount_open', { handle: s.handle });
-  } catch (e) { C.fail(C.hostError(e)); }
+  } catch (e) { C.fail(C.hostError(e)); } finally { s.mounting = false; }
 }
 
 export async function unmountSession(s) {
@@ -402,13 +412,13 @@ export const Vault = {
       const name = await C.promptText('مجلد جديد', { label: 'الاسم', value: 'مجلد جديد', ok: 'إنشاء', validate: (v) => (!v.trim() ? 'اكتب اسماً' : /[\\/:*?"<>|]/.test(v) ? 'رموز غير مسموحة' : '') });
       if (!name) return;
       const r = C.parseJson(await invoke('vault_mkdir', { handle: props.handle, path: C.joinPath(path.value, name.trim()) }));
-      if (!r.ok) C.fail(C.errorText(r.code, r.message)); else load();
+      if (!r.ok) C.fail(C.errorText(r.code, r.message)); else { tellDrive(s.value, C.joinPath(path.value, name.trim()), 'create', true); load(); }
     }
     async function rename(e) {
       const name = await C.promptText('إعادة تسمية', { label: 'الاسم الجديد', value: e.name, ok: 'حفظ', validate: (v) => (!v.trim() ? 'اكتب اسماً' : /[\\/:*?"<>|]/.test(v) ? 'رموز غير مسموحة' : '') });
       if (!name || name === e.name) return;
       const r = C.parseJson(await invoke('vault_rename', { handle: props.handle, path: full(e), name: name.trim() }));
-      if (!r.ok) C.fail(C.errorText(r.code, r.message)); else load();
+      if (!r.ok) C.fail(C.errorText(r.code, r.message)); else { tellDrive(s.value, C.joinPath(path.value, name.trim()), 'rename', e.dir, full(e)); load(); }
     }
     async function remove(list) {
       if (!list.length) return;
@@ -417,6 +427,7 @@ export const Vault = {
       for (const e of list) {
         const r = C.parseJson(await invoke('vault_remove', { handle: props.handle, path: full(e) }));
         if (!r.ok) { C.fail(`«${e.name}»: ${C.errorText(r.code, r.message)}`); break; }
+        tellDrive(s.value, full(e), 'delete', e.dir);
       }
       C.refreshInfo(s.value);
       load();
@@ -533,8 +544,8 @@ export const Vault = {
       <div class="t-mono">{{ fmtLine }}</div>
     </div>
     <span v-if="C.isViewOnly(s)" class="tag outline" title="لا حفظ ولا نسخ ولا تركيب، ولقطات الشاشة تظهر سوداء"><i class="ic s14 i-eye"></i> عرض فقط</span>
-    <button v-if="s.mount" class="btn secondary sm" :class="{ 'drive-busy': s.mountBusy }" @click="mountSession(s)" :title="s.mountBusy ? 'القرص مشغول: QsCrypt يعمل على الخزنة الآن، والمستكشف ينتظر انتهاءه' : 'فتح في المستكشف'"><i class="ic i-hdd"></i>{{ s.mount }}<span v-if="s.mountBusy" class="busy-dot">مشغول</span></button>
-    <button v-else-if="!C.isViewOnly(s)" class="btn ghost sm" @click="mountSession(s)"><i class="ic i-hdd"></i>ركّب كقرص</button>
+    <button v-if="s.mount" class="btn secondary sm" :class="{ 'drive-busy': s.mountBusy }" @click="mountSession(s)" :title="s.mountBusy ? 'القرص مشغول: QsCrypt يعمل على الخزنة الآن، والمستكشف ينتظر انتهاءه' : 'فتح في المستكشف'"><i class="ic i-hdd"></i>{{ s.mount }}<span v-if="s.mountBusy" class="busy-dot">مشغول</span><span v-else-if="s.mountSaving" class="busy-dot" :title="'ملفات أُغلقت على القرص وتُحفظ الآن داخل الخزنة'">يحفظ {{ s.mountSaving }}</span></button>
+    <button v-else-if="!C.isViewOnly(s)" class="btn ghost sm" :disabled="s.mounting" @click="mountSession(s)"><i class="ic i-hdd"></i>{{ s.mounting ? 'جارٍ التركيب…' : 'ركّب كقرص' }}</button>
     <button v-if="C.sessionPolicy(s).logOpens" class="btn ghost sm" @click="showLog"><i class="ic i-log"></i>سجل الفتح</button>
     <div style="text-align:left">
       <div class="usage"><i :style="{width: pct + '%'}"></i></div>

@@ -8,7 +8,7 @@ import { QsSwitch, SetRow, QsField, QsChips, QsSelect, QsProgress, QsMenu, PinPa
 import { Splash, Activation, LockSetup, LockScreen, loadFonts } from './screens/boot.js';
 import { Home, openPaths } from './screens/home.js';
 import { Unlock } from './screens/unlock.js';
-import { Vault } from './screens/vault.js';
+import { Vault, vaultChanged } from './screens/vault.js';
 import { Viewer } from './screens/viewer.js';
 import { JobsPanel } from './screens/jobs.js';
 import { NewVolume } from './screens/newvol.js';
@@ -266,11 +266,25 @@ on('qs-mount', (p) => {
       clearTimeout(busyTimers.get(s.handle));
       busyTimers.set(s.handle, setTimeout(() => { s.mountBusy = false; busyTimers.delete(s.handle); }, 2500));
     }
+  } else if (p.kind === 'changed') {
+    // Changed through the drive (Explorer, any program): the vault's lists follow, ~3 times a second at most.
+    const h = Number(p.detail);
+    if (!changeTimers.has(h)) changeTimers.set(h, setTimeout(() => { changeTimers.delete(h); vaultChanged(h); const s = C.sessionOf(h); if (s) C.refreshInfo(s); }, 300));
+  } else if (p.kind === 'saving') {
+    // Files closed on the drive, still going into the vault in the background.
+    const [h, n] = p.detail.split('|').map(Number);
+    const s = C.sessionOf(h);
+    if (s) s.mountSaving = n;
+  } else if (p.kind === 'slow_mount') {
+    const [, ms, ver] = p.detail.split('|').map(Number);
+    const old = ver && ver < 231;
+    C.toast(`استغرق التركيب ${Math.round(ms / 1000)} ثانية` + (old ? `. نسخة Dokany عندك قديمة (${Math.floor(ver / 100)}.${Math.floor(ver / 10) % 10}.${ver % 10}): ثبّت DokanSetup.exe الموجود بجانب QsCrypt لتسريعه.` : '. السبب غالباً برنامج آخر يتأخر في الرد على إشعار القرص الجديد.'), old ? 'error' : '');
   } else if (p.kind === 'unmounted') {
     const s = C.sessionOf(Number(p.detail));
-    if (s) { s.mount = null; C.toast(`فُصل قرص «${s.title}»`); }
+    if (s) { s.mount = null; s.mountSaving = 0; C.toast(`فُصل قرص «${s.title}»`); }
   }
 });
+const changeTimers = new Map();
 on('qs-close-requested', async () => {
   const busy = S.sessions.length || C.runningJobs().length;
   if (!busy) { invoke('app_quit'); return; }

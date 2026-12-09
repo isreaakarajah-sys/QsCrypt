@@ -230,6 +230,11 @@ struct Api {
     reset_timeout: unsafe extern "system" fn(u32, Info) -> i32,
     version: unsafe extern "system" fn() -> u32,
     driver_version: unsafe extern "system" fn() -> u32,
+    /// Change notices to Explorer (Dokany 2.x; absent in older libraries).
+    notify_create: Option<unsafe extern "system" fn(DokanHandle, *const u16, i32) -> i32>,
+    notify_delete: Option<unsafe extern "system" fn(DokanHandle, *const u16, i32) -> i32>,
+    notify_update: Option<unsafe extern "system" fn(DokanHandle, *const u16) -> i32>,
+    notify_rename: Option<unsafe extern "system" fn(DokanHandle, *const u16, *const u16, i32, i32) -> i32>,
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -263,6 +268,10 @@ fn api() -> Option<&'static Api> {
                     reset_timeout: t::<*mut c_void, unsafe extern "system" fn(u32, Info) -> i32>(f(b"DokanResetTimeout\0")?),
                     version: t::<*mut c_void, unsafe extern "system" fn() -> u32>(f(b"DokanVersion\0")?),
                     driver_version: t::<*mut c_void, unsafe extern "system" fn() -> u32>(f(b"DokanDriverVersion\0")?),
+                    notify_create: f(b"DokanNotifyCreate\0").map(|p| t::<*mut c_void, unsafe extern "system" fn(DokanHandle, *const u16, i32) -> i32>(p)),
+                    notify_delete: f(b"DokanNotifyDelete\0").map(|p| t::<*mut c_void, unsafe extern "system" fn(DokanHandle, *const u16, i32) -> i32>(p)),
+                    notify_update: f(b"DokanNotifyUpdate\0").map(|p| t::<*mut c_void, unsafe extern "system" fn(DokanHandle, *const u16) -> i32>(p)),
+                    notify_rename: f(b"DokanNotifyRename\0").map(|p| t::<*mut c_void, unsafe extern "system" fn(DokanHandle, *const u16, *const u16, i32, i32) -> i32>(p)),
                 })
             }
         })
@@ -533,6 +542,10 @@ struct MountCtx {
     /// When "busy" was last reported (ms after `born`): once a second at most.
     busy_note: AtomicU64,
     born: Instant,
+    /// Closed files whose new content still has to go into the vault, in order.
+    queue: Mutex<std::collections::VecDeque<Shared>>,
+    /// The one background thread that empties `queue` is running.
+    worker: std::sync::atomic::AtomicBool,
 }
 
 /// Folder listings, file details and free space of a mounted vault, as they
@@ -755,7 +768,12 @@ impl MountCtx {
     /// A change; the engine moves the change counter, so what is kept in
     /// memory is read again afterwards.
     fn change<T>(&self, paths: &[&str], beat: &Beat, f: impl FnOnce(&mut dyn FileSystem) -> Result<T, Error>) -> Result<T, Error> {
-        qscrypt_ffi::change_fs_waiting(self.vault, paths, &mut self.waiter(beat, WAIT_CHANGE), f)
+        let r = qscrypt_ffi::change_fs_waiting(self.vault, paths, &mut self.waiter(beat, WAIT_CHANGE), f);
+        if r.is_ok() {
+            // The app shows the vault: it reads it again.
+            notify("changed", &self.vault.to_string());
+        }
+        r
     }
 
     fn stat(&self, path: &str, beat: &Beat) -> Result<DirEntry, Error> {
@@ -864,6 +882,7 @@ impl MountCtx {
             Ok(()) => {
                 of.dirty = false;
                 of.base = len;
+                notify("changed", &self.vault.to_string());
                 STATUS_SUCCESS
             }
             Err(e) if qscrypt_ffi::is_busy(&e) => STATUS_DEVICE_BUSY,
@@ -948,20 +967,43 @@ impl MountCtx {
     }
 }
 
-/// A closed file whose content could not go back into the vault yet (the app
-/// holds it): retried in the background, without holding the file between
-/// tries, so Explorer can still read it (from its spool) meanwhile.
+/// Closed files go back into the vault in the background, one after another,
+/// so a program's copy ends when its data is written (Explorer's progress
+/// then means what it says) and the encryption into the vault follows. A
+/// file reopened meanwhile is read from its spool; unmounting writes back
+/// whatever is still queued.
 fn commit_later(c: Arc<MountCtx>, f: Shared) {
+    {
+        let mut q = c.queue.lock().unwrap_or_else(|e| e.into_inner());
+        if !q.iter().any(|x| Arc::ptr_eq(x, &f)) {
+            q.push_back(f);
+        }
+        notify("saving", &format!("{}|{}", c.vault, q.len()));
+    }
+    if c.worker.swap(true, Ordering::SeqCst) {
+        return;
+    }
     std::thread::spawn(move || {
         let beat = Beat::none();
         loop {
-            {
-                let mut of = lock(&f, &beat);
-                if of.refs > 0 {
-                    // Opened again: its handles write it back when closed.
+            let next = c.queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
+            let Some(f) = next else {
+                c.worker.store(false, Ordering::SeqCst);
+                // Something queued between the check and the store: carry on.
+                if c.queue.lock().unwrap_or_else(|e| e.into_inner()).is_empty() || c.worker.swap(true, Ordering::SeqCst) {
+                    notify("saving", &format!("{}|0", c.vault));
                     return;
                 }
-                if c.commit(&mut of, &beat, Duration::from_millis(200)) != STATUS_DEVICE_BUSY {
+                continue;
+            };
+            let busy = {
+                let mut of = lock(&f, &beat);
+                if of.refs > 0 {
+                    // Opened again: its handles queue it again when closed.
+                    false
+                } else if c.commit(&mut of, &beat, Duration::from_millis(200)) == STATUS_DEVICE_BUSY {
+                    true
+                } else {
                     of.spool = None;
                     of.dirty = false;
                     let k = key(&of.path);
@@ -970,14 +1012,26 @@ fn commit_later(c: Arc<MountCtx>, f: Shared) {
                     if map.get(&k).is_some_and(|x| Arc::ptr_eq(x, &f)) && lock(&f, &beat).refs == 0 {
                         map.remove(&k);
                     }
-                    return;
+                    false
                 }
-            }
+            };
+            let left = {
+                let mut q = c.queue.lock().unwrap_or_else(|e| e.into_inner());
+                if busy {
+                    // The app holds the vault: later, without holding the file meanwhile.
+                    q.push_back(f);
+                }
+                q.len()
+            };
+            notify("saving", &format!("{}|{left}", c.vault));
             // Unmounted meanwhile: the unmount wrote every open file back.
             if Arc::strong_count(&c) == 1 {
+                c.worker.store(false, Ordering::SeqCst);
                 return;
             }
-            std::thread::sleep(Duration::from_millis(250));
+            if busy {
+                std::thread::sleep(Duration::from_millis(250));
+            }
         }
     });
 }
@@ -1112,13 +1166,9 @@ unsafe extern "system" fn cleanup(name: Name, info: Info) {
             }
             return STATUS_SUCCESS;
         }
-        if h.write {
-            if let Some(f) = &h.file {
-                // Busy: close_file tries again, then hands it to the background.
-                let mut of = lock(f, &beat);
-                c.commit(&mut of, &beat, BUSY_SHOWN);
-            }
-        }
+        // Written files go back into the vault when closed (close_file), in
+        // the background: the program's copy is not held up by it.
+        let _ = (h.write, &beat);
         STATUS_SUCCESS
     });
 }
@@ -1143,7 +1193,7 @@ unsafe extern "system" fn close_file(_name: Name, info: Info) {
             if of.refs > 0 {
                 return STATUS_SUCCESS;
             }
-            if c.commit(&mut of, &beat, WAIT_COMMIT) == STATUS_DEVICE_BUSY {
+            if of.dirty && !of.deleted {
                 drop(of);
                 commit_later(ctx_arc(info), f.clone());
                 return STATUS_SUCCESS;
@@ -1697,6 +1747,8 @@ fn mount(handle: i64, letter: Option<String>, read_only: bool) -> Result<String,
         cache: Mutex::new(Cache::default()),
         busy_note: AtomicU64::new(0),
         born: Instant::now(),
+        queue: Mutex::new(std::collections::VecDeque::new()),
+        worker: std::sync::atomic::AtomicBool::new(false),
     });
     let mount_point = wide(&format!("{letter}:\\"));
     let mut options = Box::new(DokanOptions {
@@ -1715,6 +1767,10 @@ fn mount(handle: i64, letter: Option<String>, read_only: bool) -> Result<String,
     });
     let mut operations = Box::new(operations());
     crate::win::drive_icon(letter, true);
+    // What Explorer asks first (the root and the free space) is ready before it asks.
+    let _ = ctx.list("/", &Beat::none());
+    let _ = ctx.space(&Beat::none());
+    let started = Instant::now();
     let mut dokan: DokanHandle = 0;
     // SAFETY: options, operations, the mount point and the context stay
     // alive in `Mount` until DokanCloseHandle has returned.
@@ -1730,6 +1786,13 @@ fn mount(handle: i64, letter: Option<String>, read_only: bool) -> Result<String,
         .into());
     }
     mounts().lock().unwrap_or_else(|e| e.into_inner()).insert(handle, Mount { dokan, letter, ctx, _mount_point: mount_point, _options: options, _operations: operations });
+    // A slow mount is Dokany's (it tells every window about the new drive; old
+    // versions wait for all of them): the app says how long, and which version.
+    let ms = started.elapsed().as_millis();
+    if ms > 3000 {
+        // SAFETY: a plain getter of the loaded library.
+        notify("slow_mount", &format!("{handle}|{ms}|{}", unsafe { (api.version)() }));
+    }
     Ok(format!("{letter}:"))
 }
 
@@ -1764,6 +1827,38 @@ pub async fn unmount_vault(handle: i64, force: bool) -> Result<(), String> {
         Ok(())
     })
     .await?
+}
+
+/// Tells Explorer that the app changed something on a mounted vault, so an
+/// open Explorer window shows it at once. `kind`: create, delete, update or
+/// rename (with `from`, the old path).
+#[tauri::command]
+pub async fn mount_notify(handle: i64, path: String, dir: bool, kind: String, from: Option<String>) -> Result<(), String> {
+    crate::engine::blocking(move || {
+        let Some(api) = api() else { return };
+        let (dokan, letter) = match mounts().lock().unwrap_or_else(|e| e.into_inner()).get(&handle) {
+            Some(m) => (m.dokan, m.letter),
+            None => return,
+        };
+        let full = |p: &str| wide(&format!("{letter}:{}", p.replace('/', "\\")));
+        let at = full(&path);
+        // SAFETY: a live Dokan handle (the mount is registered) and NUL-terminated paths.
+        unsafe {
+            match kind.as_str() {
+                "create" => { if let Some(f) = api.notify_create { f(dokan, at.as_ptr(), dir as i32); } }
+                "delete" => { if let Some(f) = api.notify_delete { f(dokan, at.as_ptr(), dir as i32); } }
+                "rename" => {
+                    if let (Some(f), Some(old)) = (api.notify_rename, from.as_deref()) {
+                        let o = full(old);
+                        let same = old.rsplit_once('/').map(|x| x.0) == path.rsplit_once('/').map(|x| x.0);
+                        f(dokan, o.as_ptr(), at.as_ptr(), dir as i32, same as i32);
+                    }
+                }
+                _ => { if let Some(f) = api.notify_update { f(dokan, at.as_ptr()); } }
+            }
+        }
+    })
+    .await
 }
 
 /// Opens the drive of a mounted vault in Explorer (off the main thread).
