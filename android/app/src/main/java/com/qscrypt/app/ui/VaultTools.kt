@@ -71,7 +71,7 @@ private fun checkSummary(j: org.json.JSONObject): List<String> {
 private fun onDisk(context: android.content.Context, s: Session, call: Call): Reply {
     s.usb?.let { return call.srcUsb(it).run() }
     val pfd = Saf.open(context, Uri.parse(s.container.uri), "rw") ?: return Reply("""{"ok":false,"code":"read_only","message":"read only"}""")
-    return pfd.use { call.src(it.fd).run() }
+    return pfd.use { call.srcFile(it.fd).run() }
 }
 
 /**

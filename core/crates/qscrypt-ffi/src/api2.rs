@@ -567,6 +567,56 @@ fn file_target(c: &Call, size: u64) -> Result<Box<dyn Disk>> {
     Ok(Box::new(d))
 }
 
+/// A new QsCrypt container made straight inside a copy of a real file (a
+/// disguise, "cover": a video, a picture, a PDF): the file is copied to the
+/// output, then zeros to 4 KiB, then the container; the trailer that marks it
+/// is written once the container is made (see api3::carried). No copy of the
+/// container is ever made. (the container's region, its start, its size).
+fn carry_target(c: &Call, size: u64) -> Result<Option<(Box<dyn Disk>, u64, u64)>> {
+    let a = &c.args;
+    if a.get("format").str_or("") != "qscrypt" || c.fd("cover").is_none() || a.get("src").get("usb").as_i64().is_some() {
+        return Ok(None);
+    }
+    let mut cover = reader(c, "cover")?;
+    if crate::api3::carried(cover.get_mut()).is_some() {
+        return Err(Error::invalid("this file already carries a container"));
+    }
+    cover.seek(SeekFrom::Start(0))?;
+    let cover_len = cover.get_ref().metadata().map(|m| m.len()).unwrap_or(0);
+    let i = a.get("src").get("fd").i64_or(0);
+    let fd = *c.fds.get(i.max(0) as usize).ok_or_else(|| Error::invalid("missing file descriptor"))?;
+    {
+        let mut out = BufWriter::with_capacity(1 << 20, file_from_fd(fd)?);
+        out.get_ref().set_len(0)?;
+        out.seek(SeekFrom::Start(0))?;
+        std::io::copy(&mut cover, &mut out)?;
+        out.flush()?;
+    }
+    let start = cover_len.div_ceil(4096) * 4096;
+    let len = size / 512 * 512;
+    let mut d = disk_from_fd(fd, false)?;
+    d.set_len(start + len)?;
+    let shared: SharedDisk = Arc::new(Mutex::new(Box::new(d)));
+    Ok(Some((Box::new(DiskView::new(shared, start, len, false)?), start, len)))
+}
+
+/// The trailer after a container made inside a real file.
+fn end_carry(c: &Call, start: u64, len: u64) -> Result<()> {
+    let i = c.args.get("src").get("fd").i64_or(0);
+    let fd = *c.fds.get(i.max(0) as usize).ok_or_else(|| Error::invalid("missing file descriptor"))?;
+    let mut f = file_from_fd(fd)?;
+    f.seek(SeekFrom::Start(start + len))?;
+    let mut t = Vec::with_capacity(32);
+    t.extend_from_slice(crate::api3::CARRY_MAGIC);
+    t.extend_from_slice(&start.to_le_bytes());
+    t.extend_from_slice(&len.to_le_bytes());
+    t.extend_from_slice(crate::api3::CARRY_MAGIC);
+    f.write_all(&t)?;
+    f.set_len(start + len + crate::api3::CARRY_TRAILER)?;
+    f.sync_all()?;
+    Ok(())
+}
+
 fn volume_create(c: &Call, progress: &mut dyn FnMut(u64, u64) -> bool) -> Result<String> {
     let a = &c.args;
     let on_usb = a.get("src").get("usb").as_i64().is_some();
@@ -576,7 +626,10 @@ fn volume_create(c: &Call, progress: &mut dyn FnMut(u64, u64) -> bool) -> Result
     if vhd_image {
         size = vhd::image_size(size);
     }
-    let mut disk = file_target(c, size)?;
+    let (mut disk, carry) = match carry_target(c, size)? {
+        Some((d, start, len)) => (d, Some((start, len))),
+        None => (file_target(c, size)?, None),
+    };
     let fsc = fs_choice(a.get("fs").str_or("fat"));
     let label = a.get("label").str_or("").to_string();
     let quick = a.get("quick").bool_or(false);
@@ -661,8 +714,14 @@ fn volume_create(c: &Call, progress: &mut dyn FnMut(u64, u64) -> bool) -> Result
                 params: kdf_params(a),
             };
             qvol::create(backend(), disk.as_mut(), &o, fsc, &label, quick, progress, &cancel)?;
+            disk.flush()?;
+            drop(disk);
             let ea = qvol::ea_of(&o.policy)?;
             let mut out = Obj::new().bool("ok", true).str("format", "QsCrypt").str("ea", ea.name());
+            if let Some((start, len)) = carry {
+                end_carry(c, start, len)?;
+                out = out.uint("start", start).uint("containerSize", len);
+            }
             if let Some(r) = &recovery {
                 out = out.str("recovery", r);
             }

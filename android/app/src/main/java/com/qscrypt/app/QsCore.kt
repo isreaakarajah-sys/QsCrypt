@@ -81,6 +81,19 @@ class Call(private val method: String) {
         fds.add(fd)
     }
 
+    /** Only part of the file: a container carried inside a real file (a disguise). */
+    fun src(fd: Int, start: Long, size: Long): Call = apply {
+        args.put("src", JSONObject().put("fd", fds.size).put("start", start).put("size", size))
+        fds.add(fd)
+    }
+
+    /** A container's file, wherever the container is in it: the whole file,
+     *  or the part after a real file that carries it (a disguise). */
+    fun srcFile(fd: Int): Call {
+        val r = carriedRegion(fd)
+        return if (r != null) src(fd, r.first, r.second) else src(fd)
+    }
+
     fun srcUsb(t: UsbTarget): Call = apply {
         args.put("src", JSONObject().put("usb", t.handle).put("start", t.start).put("size", t.size))
     }
@@ -277,3 +290,10 @@ fun policyText(reason: String): String = when (reason) {
     "clock" -> "ساعة الجهاز أُرجعت إلى الوراء، لذلك يُعامل الملف كمنتهي الصلاحية."
     else -> "سياسة الملف تمنع فتحه الآن."
 }
+
+/** (start, size) of a QsCrypt container carried by the open file (a video,
+ *  a picture or a PDF that still opens as before), or null. */
+fun carriedRegion(fd: Int): Pair<Long, Long>? = runCatching {
+    val j = JSONObject(QsCore.sniff(fd))
+    if (j.optString("kind") == "carrier") j.optLong("start") to j.optLong("containerSize") else null
+}.getOrNull()

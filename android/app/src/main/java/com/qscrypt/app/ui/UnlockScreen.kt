@@ -82,7 +82,7 @@ fun <T> withSource(context: Context, container: Container, usb: UsbTarget?, writ
     val uri = Uri.parse(container.uri)
     val rw = if (writable) Saf.open(context, uri, "rw") else null
     val pfd = rw ?: Saf.open(context, uri, "r") ?: return null
-    return pfd.use { p -> block { src(p.fd) } }
+    return pfd.use { p -> block { srcFile(p.fd) } }
 }
 
 /** Makes a QsCrypt file or container undecryptable (policy enforcement). */
@@ -90,7 +90,10 @@ fun destroyQsCrypt(context: Context, container: Container, usb: UsbTarget?): Boo
     if (usb != null) return Call("qsc.destroy").srcUsb(usb).run().ok
     if (Inside.of(container) != null) return withSource(context, container, null, true) { s -> Call("qsc.destroy").s().run().ok } ?: false
     val pfd = Saf.open(context, Uri.parse(container.uri), "rw") ?: return false
-    return pfd.use { Call("qsc.destroy").fd("fd", it.fd).run().ok }
+    return pfd.use { p ->
+        val r = com.qscrypt.app.carriedRegion(p.fd)
+        if (r != null) Call("qsc.destroy").src(p.fd, r.first, r.second).run().ok else Call("qsc.destroy").fd("fd", p.fd).run().ok
+    }
 }
 
 private enum class Kind { Unknown, VeraCrypt, BitLocker, QsCrypt }

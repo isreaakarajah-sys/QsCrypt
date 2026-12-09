@@ -139,7 +139,7 @@ fn message_parts(raw: &str) -> std::collections::HashMap<String, (usize, std::co
             .filter(|c| !matches!(c, '\r' | '\n' | '\t'))
             .take_while(|c| matches!(c, '0'..='9' | 'A'..='Z' | ' ' | '$' | '%' | '*' | '+' | '-' | '.' | '/' | ':'))
             .collect();
-        if let Some(bytes) = base45_decode(body.trim_end()) {
+        if let Some(bytes) = base45_decode(body.trim_end()).filter(|b| b.len() <= MAX_PART_BYTES) {
             let e = found.entry(id.to_string()).or_insert((n, Default::default()));
             if e.0 == n {
                 e.1.insert(i, bytes);
@@ -2002,6 +2002,56 @@ mod tests {
             api::close_volume(hd);
             let _ = std::fs::remove_file(p);
         }
+    }
+
+    #[test]
+    fn a_container_made_inside_a_video() {
+        let (pv, po) = (tmp("made-cover.mp4"), tmp("made-out.mp4"));
+        let pw = Secret::from_slice(b"pw");
+        let video: Vec<u8> = (0..70_001u32).map(|i| (i * 13) as u8).collect();
+        std::fs::write(&pv, &video).unwrap();
+        let (cover, out) = (File::open(&pv).unwrap(), File::options().read(true).write(true).create(true).truncate(true).open(&po).unwrap());
+        let r = api2::call(
+            "volume.create",
+            &format!("{{\"src\":{{\"fd\":0}},\"cover\":1,\"format\":\"qscrypt\",\"size\":{},\"password\":0,\"fs\":\"fat\",\"quick\":true}}", 4 << 20),
+            &[pw.clone()],
+            &[out.as_raw_fd(), cover.as_raw_fd()],
+            &mut |_, _| true,
+        );
+        assert!(r.contains("\"ok\":true") && r.contains("\"start\":73728") && r.contains(&format!("\"containerSize\":{}", 4 << 20)), "{r}");
+        // The video is still the video, the container sits after it and is found.
+        let bytes = std::fs::read(&po).unwrap();
+        assert_eq!(&bytes[..video.len()], &video[..]);
+        assert_eq!(bytes.len() as u64, 73728 + (4 << 20) + CARRY_TRAILER);
+        let mut f = File::open(&po).unwrap();
+        assert_eq!(carried(&mut f), Some((73728, 4 << 20)));
+        assert!(api::sniff(File::open(&po).unwrap().as_raw_fd()).contains("\"carrier\""));
+        // It opens in place, takes a file, and keeps it.
+        let src = format!("\"src\":{{\"fd\":0,\"start\":73728,\"size\":{}}}", 4 << 20);
+        let f = File::options().read(true).write(true).open(&po).unwrap();
+        let r = api2::call("volume.open", &format!("{{{src},\"password\":0}}"), &[pw.clone()], &[f.as_raw_fd()], &mut |_, _| true);
+        assert!(r.contains("\"ok\":true"), "{r}");
+        let h = handle(&r);
+        let data = pattern(200_000, 9);
+        put(h, "/in-the-video.bin", &data);
+        api::close_volume(h);
+        let f = File::options().read(true).write(true).open(&po).unwrap();
+        let r = api2::call("volume.open", &format!("{{{src},\"password\":0}}"), &[pw.clone()], &[f.as_raw_fd()], &mut |_, _| true);
+        let h = handle(&r);
+        assert_eq!(get(h, "/in-the-video.bin"), data);
+        api::close_volume(h);
+        assert_eq!(&std::fs::read(&po).unwrap()[..video.len()], &video[..]);
+        // A file that already carries one is refused as a cover.
+        let (again, out2) = (File::open(&po).unwrap(), File::options().read(true).write(true).create(true).truncate(true).open(tmp("made-out2.mp4")).unwrap());
+        let r = api2::call(
+            "volume.create",
+            &format!("{{\"src\":{{\"fd\":0}},\"cover\":1,\"format\":\"qscrypt\",\"size\":{},\"password\":0,\"fs\":\"fat\",\"quick\":true}}", 4 << 20),
+            &[pw],
+            &[out2.as_raw_fd(), again.as_raw_fd()],
+            &mut |_, _| true,
+        );
+        assert!(r.contains("\"ok\":false"), "{r}");
+        let _ = (std::fs::remove_file(pv), std::fs::remove_file(po));
     }
 
     #[test]

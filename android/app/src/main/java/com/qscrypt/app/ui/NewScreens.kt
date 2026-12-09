@@ -322,6 +322,11 @@ fun NewContainerScreen(format: String, usb: UsbTarget? = null) {
     // QsCrypt: the cipher (the original cascade by default) and the Argon2id strength.
     var qea by remember { mutableIntStateOf(5) }
     var kdf by remember { mutableStateOf("normal") }
+    // QsCrypt in a file: how it looks from the start: its own .qsv, another
+    // extension, or inside a real file (a video, picture or PDF that still opens).
+    var look by remember { mutableStateOf("qsv") }
+    var cover by remember { mutableStateOf<Uri?>(null) }
+    var coverName by remember { mutableStateOf("") }
     var prf by remember { mutableIntStateOf(1) }
     var method by remember { mutableStateOf("xts128") }
     /** 0: write the whole volume now; 1: quick format, then fill free space in the background; 2: quick only. */
@@ -363,7 +368,15 @@ fun NewContainerScreen(format: String, usb: UsbTarget? = null) {
             (hiddenPassword.isNotEmpty() || hiddenKeyfiles.isNotEmpty()) && hiddenPassword == hiddenConfirm && hiddenPassword != password
         )
     val duressOk = !qs || !protection.duress || (protection.duressPassword.isNotEmpty() && protection.duressPassword != password)
-    val valid = (usb != null || name.isNotBlank()) && bytes >= minBytes && passwordOk && hiddenOk && duressOk
+    val coverOk = !qs || usb != null || look != "carrier" || cover != null
+    val valid = (usb != null || name.isNotBlank()) && bytes >= minBytes && passwordOk && hiddenOk && duressOk && coverOk
+    val carrying = qs && usb == null && look == "carrier" && cover != null
+    // The new file's extension: the format's, the disguise's, or the real file's.
+    val fileExt = when {
+        !qs || usb != null || look == "qsv" -> extensionFor(format)
+        look == "carrier" -> coverName.substringAfterLast('.', "").let { if (it.isEmpty() || it == coverName) ".mp4" else ".$it" }
+        else -> ".$look"
+    }
 
     LaunchedEffect(hidden, bytes, fsChoice) {
         if (!hidden || !vc) return@LaunchedEffect
@@ -381,7 +394,7 @@ fun NewContainerScreen(format: String, usb: UsbTarget? = null) {
         val pw = password.toByteArray(Charsets.UTF_8)
         val hpw = hiddenPassword.toByteArray(Charsets.UTF_8)
         busy = Busy(
-            if (usb != null) "تشفير القرص" else "إنشاء الحاوية",
+            if (usb != null) "تشفير القرص" else if (carrying) "إنشاء الحاوية داخل «$coverName»" else "إنشاء الحاوية",
             0f,
             when {
                 hidden || fillMode == 0 -> "يُكتب القرص كاملاً مشفّراً، وقد يستغرق ذلك دقائق للأحجام الكبيرة."
@@ -433,8 +446,19 @@ fun NewContainerScreen(format: String, usb: UsbTarget? = null) {
                 if (target != null) {
                     call.srcUsb(target).run(progress())
                 } else {
-                    Saf.open(context, uri!!, "rw")?.use { call.src(it.fd).run(progress()) }
-                        ?: Reply("""{"ok":false,"code":"io","message":"cannot open the new file"}""")
+                    // Inside a real file: the engine copies it into the new file and makes the container after it.
+                    val coverFd = if (carrying) cover?.let { Saf.open(context, it, "r") } else null
+                    try {
+                        if (carrying && coverFd == null) {
+                            Reply("""{"ok":false,"code":"io","message":"cannot open the chosen file"}""")
+                        } else {
+                            coverFd?.let { call.fd("cover", it.fd) }
+                            Saf.open(context, uri!!, "rw")?.use { call.src(it.fd).run(progress()) }
+                                ?: Reply("""{"ok":false,"code":"io","message":"cannot open the new file"}""")
+                        }
+                    } finally {
+                        coverFd?.close()
+                    }
                 }
             }
             if (!created.ok) {
@@ -486,7 +510,7 @@ fun NewContainerScreen(format: String, usb: UsbTarget? = null) {
                 }
                 call.context()
                 if (target != null) call.srcUsb(target).run()
-                else Saf.open(context, uri!!, "rw")?.use { call.src(it.fd).run() } ?: Reply("""{"ok":false,"code":"io","message":"open"}""")
+                else Saf.open(context, uri!!, "rw")?.use { call.srcFile(it.fd).run() } ?: Reply("""{"ok":false,"code":"io","message":"open"}""")
             }
             pw.fill(0)
             hpw.fill(0)
@@ -507,6 +531,13 @@ fun NewContainerScreen(format: String, usb: UsbTarget? = null) {
 
     val creator = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         if (uri != null) create(uri)
+    }
+    val coverPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u ->
+        if (u != null) {
+            cover = u
+            coverName = Saf.meta(context, u).name
+            look = "carrier"
+        }
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -538,6 +569,27 @@ fun NewContainerScreen(format: String, usb: UsbTarget? = null) {
                 Text(if (bitlocker) "اسم الملف" else "اسم الحاوية", style = T.label)
                 Gap(8.dp)
                 QsField(value = name, onValueChange = { name = it.take(60) }, placeholder = "خزنتي")
+                if (qs) {
+                    Gap(18.dp)
+                    Text("التمويه", style = T.label)
+                    Gap(8.dp)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        DISGUISE_LOOKS.forEach { (id, label) -> Chip(label, look == id) { look = id } }
+                        Chip(if (cover != null) "داخل «$coverName»" else "داخل ملف حقيقي…", look == "carrier") {
+                            AppState.pickerOpen = true
+                            coverPicker.launch(COVER_TYPES)
+                        }
+                    }
+                    Gap(6.dp)
+                    Text(
+                        when (look) {
+                            "qsv" -> "ملف .qsv عادي. يمكن تمويهه لاحقاً من قائمة الحاوية."
+                            "carrier" -> "يُنشأ ملف جديد من نسخة الملف المختار: يُشغَّل أو يُفتح كالمعتاد، وفي آخره الحاوية. الملف الأصلي لا يتغير."
+                            else -> "تُنشأ باسم ينتهي بـ \u2066.$look\u2069 فتظهر بأيقونة ذلك النوع، لكنها لا تُفتح ببرنامجه. QsCrypt يعرفها من محتواها."
+                        },
+                        style = T.small,
+                    )
+                }
                 Gap(18.dp)
                 Text("الحجم", style = T.label)
                 Gap(8.dp)
@@ -730,7 +782,7 @@ fun NewContainerScreen(format: String, usb: UsbTarget? = null) {
                     }
                 } else {
                     AppState.pickerOpen = true
-                    val ext = extensionFor(format)
+                    val ext = fileExt
                     creator.launch(name.trim().let { if (it.endsWith(ext, ignoreCase = true)) it else it + ext })
                 }
             }

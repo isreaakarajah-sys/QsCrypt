@@ -8,7 +8,6 @@ import { strength } from '../ui.js';
 import { newProtection, policyOf, recipientCards, showRecoveryKey, ProtectionEditor, summary, myPublic, addPaired, addSharedKeys } from './protect.js';
 import { addSession } from './unlock.js';
 import { ALGO, AlgoCard, marked } from './algoinfo.js';
-import { carrierOf } from './disguise.js';
 
 const MIB = 1024 * 1024;
 const MIN_HIDDEN = MIB + 131072;
@@ -100,7 +99,7 @@ export const NewVolume = {
     };
     const lookHint = computed(() => {
       if (f.look === 'qsv') return 'ملف .qsv عادي. يمكن تمويهه لاحقاً من قائمة الحاوية.';
-      if (f.look === 'carrier') return 'يُنشأ ملف جديد من نسخة الملف المختار: يُشغَّل أو يُفتح كالمعتاد، وفي آخره الحاوية كاملة. الملف الأصلي لا يتغير، ويحتاج القرص مؤقتاً ضعف حجم الحاوية.';
+      if (f.look === 'carrier') return 'يُنشأ ملف جديد من نسخة الملف المختار: يُشغَّل أو يُفتح كالمعتاد، وفي آخره الحاوية كاملة. الملف الأصلي لا يتغير.';
       const l = LOOKS.find((x) => x.value === f.look);
       return `تُنشأ باسم ينتهي بـ \u2066${l.ext}\u2069 فتظهر في ويندوز بأيقونة ${l.label}، لكنها لا تُفتح ببرنامجه. QsCrypt يعرفها من محتواها لا من اسمها.`;
     });
@@ -138,14 +137,9 @@ export const NewVolume = {
       busy.value = { title: props.usb ? 'تشفير القرص' : 'إنشاء الحاوية', done: 0, total: bytes.value };
       const off = C.onProgress(jobId, (d, t) => { busy.value.done = d; busy.value.total = t || busy.value.total; });
       const pw = C.utf8(f.pw);
-      // Inside a real file: the container is made beside it first, then
-      // carried into a copy of that file under the chosen name.
+      // Inside a real file: the engine copies that file under the chosen name
+      // and makes the container straight after it (no copy of the container).
       const carrying = disguised.value && f.look === 'carrier';
-      let made = f.path;
-      if (carrying) {
-        const dir = C.dirName(f.path), base = C.baseName(f.path).replace(/\.[^.]*$/, '');
-        made = C.winJoin(dir, await invoke('fs_free_name', { dir, name: `${base} - مؤقت.qsv` }));
-      }
       let created;
       try {
         const c = new C.Call('volume.create').put('format', format.value.toLowerCase()).put('size', bytes.value).put('fs', fsChoice.value)
@@ -166,42 +160,22 @@ export const NewVolume = {
           await addPaired(c, prot.recipients, prot.includeMe && prot.recipients.length > 0);
           if (prot.duress && prot.duressPassword) c.blob('duress', C.utf8(prot.duressPassword));
         }
-        if (props.usb) c.srcUsb(props.usb); else c.src(made, 'new');
+        if (props.usb) c.srcUsb(props.usb); else c.src(f.path, 'new');
+        if (carrying) c.file('cover', f.cover, 'r');
         created = await c.run({ job: jobId });
       } finally { off(); }
       if (!created.ok) {
         busy.value = null;
-        if (!props.usb && made) invoke('fs_remove', { path: made }).catch(() => {});
+        if (!props.usb && f.path) invoke('fs_remove', { path: f.path }).catch(() => {});
         if (created.code !== 'cancelled') err.value = 'تعذّر الإنشاء: ' + (created.code === 'host' ? created.message : created.error);
         return;
       }
       const key = created.json.recovery;
       if (key) { busy.value = null; await showRecoveryKey(key, bl.value ? 'القرص' : 'الحاوية'); }
+      // Inside a real file: where the container starts in it.
+      const region = carrying && created.json.start ? { start: created.json.start, size: created.json.containerSize } : null;
       // The owner's first seal, before anything else changes it.
-      if (qs.value && prot.ownerSeal && prot.ownerKey) await C.sealContainer(props.usb ? { usb: props.usb } : { path: made }, true);
-      // Into the real file: a copy of it with the container at its end.
-      let region = null;
-      if (carrying) {
-        const cid = C.newJobId();
-        jobId = cid;
-        busy.value = { title: `إخفاء الحاوية داخل «${C.baseName(f.cover)}»`, done: 0, total: 0 };
-        const r = await new C.Call('disguise.carry').file('cover', f.cover, 'r').file('in', made, 'r').file('out', f.path, 'trunc')
-          .run({ job: cid, progress: (d, t) => { if (busy.value) { busy.value.done = d; busy.value.total = t; } } });
-        if (!r.ok) {
-          // The container is kept as a plain .qsv beside it, not lost.
-          busy.value = null;
-          invoke('fs_remove', { path: f.path }).catch(() => {});
-          const dir = C.dirName(made), keep = C.winJoin(dir, await invoke('fs_free_name', { dir, name: C.baseName(f.path).replace(/\.[^.]*$/, '') + '.qsv' }));
-          try { await invoke('fs_rename', { from: made, to: keep }); } catch { /* left as made */ }
-          const at = (await invoke('fs_stat', { path: keep }).catch(() => ({}))).exists ? keep : made;
-          C.rememberContainer({ key: C.fileKey(at), kind: 'file', path: at, name: C.baseName(at), size: bytes.value, format: format.value });
-          if (r.code !== 'cancelled') C.inform('أُنشئت الحاوية دون تمويه', `تعذّر إخفاؤها داخل «${C.baseName(f.cover)}»: ${r.error}\nالحاوية محفوظة في «${C.baseName(at)}»، ويمكن تمويهها لاحقاً من قائمتها.`);
-          C.back();
-          return;
-        }
-        await invoke('fs_remove', { path: made }).catch(() => {});
-        region = await carrierOf(f.path);
-      }
+      if (qs.value && prot.ownerSeal && prot.ownerKey) await C.sealContainer(props.usb ? { usb: props.usb } : { path: f.path, carrier: region }, true);
       if (meOnly.value && !prot.includeMe) {
         busy.value = null;
         C.rememberContainer({ key: C.fileKey(f.path), kind: 'file', path: f.path, name: C.baseName(f.path), size: bytes.value, format: format.value, ...(region ? { carrier: true } : {}) });

@@ -334,6 +334,13 @@ private fun ContainerRow(c: Container) {
                     Favorites.forget(context, c.uri)
                 })
             }
+            // QsCrypt containers in files: another extension, or inside a real file.
+            if (!c.uri.startsWith("usb:") && com.qscrypt.app.Inside.of(c) == null && (c.format.isEmpty() || c.format == "QsCrypt")) {
+                DropdownMenuItem(text = { Text("تمويه…", style = T.item) }, onClick = {
+                    menu = false
+                    AppState.push(Screen.Disguise(c))
+                })
+            }
             DropdownMenuItem(text = { Text("إزالة من القائمة", style = T.item) }, onClick = {
                 menu = false
                 confirmRemove = true
