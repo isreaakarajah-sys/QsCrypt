@@ -341,7 +341,7 @@ export const Vault = {
       if (e.dir) { cd(full(e)); return; }
       const k = C.kindOf(e.name, false);
       if (['img', 'vid', 'aud', 'pdf', 'txt'].includes(k)) {
-        const list = sorted.value.filter((x) => !x.dir && C.kindOf(x.name) === k).map((x) => ({ name: x.name, path: full(x), size: x.size }));
+        const list = sorted.value.filter((x) => !x.dir && C.kindOf(x.name) === k).map((x) => ({ name: x.name, path: full(x), size: x.size, mtime: x.mtime }));
         C.go('Viewer', { handle: props.handle, path: full(e), list, kind: k, title: e.name });
         return;
       }

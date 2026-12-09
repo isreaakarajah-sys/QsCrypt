@@ -4,8 +4,10 @@
 import { ref, computed, watch, onMounted, onBeforeUnmount } from '../vendor/vue.esm-browser.prod.js';
 import * as C from '../core.js';
 import { S, invoke } from '../core.js';
+import { ImageViewer } from './imageviewer.js';
 
 export const Viewer = {
+  components: { ImageViewer },
   props: { handle: Number, path: String, list: Array, kind: String, title: String },
   setup(props) {
     const idx = ref(Math.max(0, (props.list || []).findIndex((x) => x.path === props.path)));
@@ -32,7 +34,7 @@ export const Viewer = {
 
     const next = (d) => { const n = (props.list || []).length; if (n > 1) idx.value = (idx.value + d + n) % n; };
     const key = (e) => {
-      if (S.dialogs.length) return;
+      if (S.dialogs.length || props.kind === 'img') return;
       if (e.key === 'ArrowLeft') next(1);
       else if (e.key === 'ArrowRight') next(-1);
       else if (e.key === 'Escape') C.back();
@@ -55,7 +57,8 @@ export const Viewer = {
     return { props, idx, cur, url, zoom, text, textErr, imgErr, k, next, wheel, save, fullscreen, C,
       count: computed(() => (props.list || []).length) };
   },
-  template: `<div class="vbar">
+  template: `<image-viewer v-if="props.kind === 'img'" :handle="props.handle" :path="props.path" :list="props.list"></image-viewer>
+  <template v-else><div class="vbar">
     <button class="back" title="رجوع" @click="C.back()"><i class="ic i-back"></i></button>
     <div class="crumbs"><span class="c cur">{{ cur.name }}</span><span v-if="count > 1" class="t-mono">{{ idx + 1 }} / {{ count }}</span></div>
     <template v-if="k === 'img'">
@@ -77,5 +80,5 @@ export const Viewer = {
     <iframe v-else-if="k === 'pdf'" :src="url" title="PDF"></iframe>
     <pre v-else-if="k === 'txt'" class="text" dir="auto">{{ textErr || text }}</pre>
     <button v-if="count > 1" class="nav next" @click="next(1)" title="التالي"><i class="ic i-chev"></i></button>
-  </div>`,
+  </div></template>`,
 };
