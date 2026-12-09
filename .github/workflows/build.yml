@@ -36,6 +36,35 @@ jobs:
           cargo test --release -p qscrypt-crypto --test kat veracrypt_sector_selftest -- --nocapture 2>&1 | grep -A40 "cascade self-test" || true
           cargo test --release -p qscrypt-ffi self_test_passes -- --nocapture 2>&1 | grep "self-test:" || true
 
+  # The Windows app compiled on real Windows (no pepper, nothing published):
+  # compile errors in the desktop code surface here instead of on a PC.
+  desktop:
+    name: Windows app (compile check)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+
+      - name: cargo check (QsCrypt.exe)
+        working-directory: desktop/src-tauri
+        run: cargo check --all-targets 2>&1 | Tee-Object -FilePath check.txt; if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: cargo check (installer)
+        working-directory: desktop/setup/src-tauri
+        run: cargo check 2>&1 | Tee-Object -FilePath check.txt; if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: clippy (warnings shown, not fatal)
+        working-directory: desktop/src-tauri
+        run: cargo clippy 2>&1 | Select-String -Pattern "^(warning|error)" -Context 0,4 | Select-Object -First 60
+        continue-on-error: true
+
   apk:
     name: Android APK
     runs-on: ubuntu-latest
