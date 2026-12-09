@@ -132,7 +132,7 @@ export const Home = {
       <div class="rows">
         <div v-for="c in list" :key="c.key" class="vrow row click" @click="openOne(c)" @contextmenu.prevent="rowMenu($event, c)">
           <div class="tile" :class="openKeys.has(c.key) ? '' : 'muted'"><i class="ic" :class="c.kind === 'usb' ? 'i-usb' : c.format === 'QsCrypt' ? 'i-shield' : 'i-archive'"></i></div>
-          <div class="tx"><div class="nm">{{ c.name }}</div><div class="t-small"><span class="ltr">{{ where(c) }}</span><template v-if="c.format"> · {{ FORMAT_TAG[c.format] || c.format }}</template><template v-if="c.size"> · <span v-html="C.size(c.size)"></span></template> · {{ C.ago(c.opened || c.added) }}</div></div>
+          <div class="tx"><div class="nm">{{ c.name }}</div><div class="t-small"><span class="ltr">{{ where(c) }}</span><template v-if="c.format"> · {{ FORMAT_TAG[c.format] || c.format }}</template><template v-if="c.size"> · <span v-html="C.size(c.size)"></span></template><template v-if="C.ago(c.opened || c.added)"> · {{ C.ago(c.opened || c.added) }}</template></div></div>
           <span v-if="openKeys.has(c.key)" class="tag mint">مفتوحة</span>
           <i v-if="S.favorites[c.key] && S.favorites[c.key].hello" class="ic s18 i-finger brass" title="تُفتح بـ Windows Hello"></i>
           <button class="iconbtn" @click.stop="rowMenu($event, c)"><i class="ic i-more"></i></button>

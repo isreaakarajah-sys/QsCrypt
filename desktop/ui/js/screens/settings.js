@@ -35,10 +35,17 @@ export const Settings = {
       await C.loadGlobal(); await C.loadProfile('main');
       S.screen = 'locksetup';
     };
-    return { S, g, save, setProtect, fileTypes, setFileTypes, setDisguise, wipeAll, AUTOLOCK, IDLE, C };
+    const ZOOMS = [{ value: 0.85, label: '85%' }, { value: 1, label: '100%' }, { value: 1.15, label: '115%' }, { value: 1.3, label: '130%' }];
+    return { ZOOMS, S, g, save, setProtect, fileTypes, setFileTypes, setDisguise, wipeAll, AUTOLOCK, IDLE, C };
   },
   template: `<div class="scroll">
     <div class="head"><div class="grow"><h1>الإعدادات</h1></div></div>
+
+    <div class="section"><span class="t">المظهر</span></div>
+    <div class="rows">
+      <div class="row"><i class="ic i-monitor"></i><div class="tx"><div class="a">حجم الواجهة</div><div class="b">الخط وكل ما في النافذة. ومن لوحة المفاتيح: <span class="kbd">Ctrl +</span> <span class="kbd">Ctrl −</span> <span class="kbd">Ctrl 0</span></div></div>
+        <qs-chips :model-value="g.uiZoom || 1" :options="ZOOMS" @update:model-value="C.setUiZoom($event)"></qs-chips></div>
+    </div>
 
     <div class="section"><span class="t">قفل التطبيق</span></div>
     <div class="rows">

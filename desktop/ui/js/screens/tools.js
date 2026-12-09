@@ -132,8 +132,8 @@ export const QscEncrypt = {
         <div v-if="!files.length" class="note"><i class="ic i-download"></i><span>اسحب الملفات وأفلتها هنا، أو اضغط «إضافة».</span></div>
         <div v-else class="rows"><div v-for="(f, i) in files" :key="f.path" class="row"><i class="ic i-file"></i><div class="tx"><div class="a">{{ f.name }}</div><div class="b">{{ C.size(f.size) }}</div></div><button class="iconbtn" @click="files.splice(i, 1)"><i class="ic s16 i-close"></i></button></div></div>
         <label class="lbl">{{ needPw ? 'كلمة المرور' : 'كلمة المرور (اختيارية مع جهات الاتصال)' }}</label>
-        <qs-field v-model="pw" icon="key" password></qs-field><qs-strength :pw="pw"></qs-strength>
-        <qs-field v-model="confirm" password placeholder="أعد كتابتها" style="margin-top:8px"></qs-field>
+        <qs-password v-model="pw" meter generate @generated="confirm = $event"></qs-password>
+        <qs-password v-model="confirm" :match="pw" placeholder="أعد كتابتها" style="margin-top:8px"></qs-password>
         <label class="lbl">مكان الحفظ</label>
         <button class="field select" style="width:100%" @click="pickOut"><span class="v" :class="{muted: !outDir}">{{ outDir || 'بجانب كل ملف' }}</span><span class="t-label brass">تغيير…</span></button>
         <div class="rows" style="margin-top:12px"><set-row icon="trash" title="حذف الأصل بعد التشفير" sub="يبقى المشفّر فقط" v-model="removeOriginals"></set-row></div>
@@ -263,7 +263,7 @@ export const QscOpen = {
       <div style="max-width:460px">
         <label class="lbl">طريقة الفتح</label>
         <qs-chips v-model="mode" :options="[{value:'password',label:'كلمة المرور'},{value:'recovery',label:'مفتاح الاسترداد'},{value:'identity',label:'هويتي',disabled:!hasId}]"></qs-chips>
-        <template v-if="mode !== 'identity'"><label class="lbl">{{ mode === 'recovery' ? 'مفتاح الاسترداد' : 'كلمة المرور' }}</label><qs-field v-model="pw" icon="key" password autofocus @enter="open"></qs-field></template>
+        <template v-if="mode !== 'identity'"><label class="lbl">{{ mode === 'recovery' ? 'مفتاح الاسترداد' : 'كلمة المرور' }}</label><qs-password v-model="pw" lg autofocus :error="!!err" :icon="mode === 'recovery' ? 'shield' : 'key'" @enter="open"></qs-password></template>
         <div v-if="err" class="note coral" style="margin-top:12px"><i class="ic i-alert"></i><span>{{ err }}</span></div>
       </div>
     </template>
@@ -408,8 +408,8 @@ export const Stego = {
         <label class="lbl" :style="mode === 'reveal' ? 'margin-top:0' : ''">{{ mode === 'hide' ? 'صورة الغلاف' : 'الصورة' }}</label>
         <button class="field select" style="width:100%" @click="pickCover"><span class="v" :class="{muted: !cover}">{{ cover ? cover.name : 'اختر صورة…' }}</span><i class="ic s16 i-image"></i></button>
         <label class="lbl">كلمة المرور</label>
-        <qs-field v-model="pw" icon="key" password></qs-field>
-        <qs-field v-if="mode === 'hide'" v-model="confirm" password placeholder="أعد كتابتها" style="margin-top:8px"></qs-field>
+        <qs-password v-model="pw"></qs-password>
+        <qs-password v-if="mode === 'hide'" v-model="confirm" :match="pw" placeholder="أعد كتابتها" style="margin-top:8px"></qs-password>
         <div v-if="err" class="note coral" style="margin-top:12px"><i class="ic i-alert"></i><span>{{ err }}</span></div>
         <div v-if="busy" class="t-small" style="margin-top:12px">{{ busy }}…</div>
       </div>
@@ -686,7 +686,7 @@ export const Messages = {
         <div v-if="noKey.length" class="note" style="margin-top:10px"><i class="ic i-key"></i><span>بلا مفتاح مشترك مع {{ noKey.map(c => '«' + c.name + '»').join('، ') }}: الرسالة أكبر بكثير. أنشئ مفتاحاً مرة واحدة، فتصير الرسائل التالية رمزاً واحداً غالباً.
           <button class="btn ghost sm" style="color:var(--brass);padding:0 4px" :disabled="busy" @click="makeKeys">أنشئ مفتاحاً مشتركاً</button></span></div>
         <label class="lbl">كلمة مرور {{ to.length ? '(اختيارية)' : '' }}</label>
-        <qs-field v-model="pw" icon="key" password></qs-field>
+        <qs-password v-model="pw"></qs-password>
         <div class="rows" style="margin-top:10px"><set-row icon="edit" title="توقيع باسمي" v-model="sign"></set-row>
           <set-row v-if="to.length" icon="lock" title="أستطيع قراءتها أنا أيضاً" sub="يكبر الرمز" v-model="keepCopy"></set-row></div>
       </div>
@@ -695,7 +695,7 @@ export const Messages = {
         <textarea v-model="input" class="area ltr" rows="5" placeholder="الصق نص الرسالة (أو كل رموزها) أو اقرأها من صور"></textarea>
         <div style="display:flex;gap:8px;margin-top:8px"><button class="btn secondary sm" @click="readImage"><i class="ic i-image"></i>من صور…</button><button class="btn secondary sm" @click="scan"><i class="ic i-camera"></i>بالكاميرا</button><button class="btn secondary sm" @click="readHidden"><i class="ic i-hide"></i>من صورة أو PDF مخفية…</button></div>
         <label class="lbl">كلمة المرور (اتركها فارغة إن كانت لهويتك)</label>
-        <qs-field v-model="pw" icon="key" password @enter="openMsg"></qs-field>
+        <qs-password v-model="pw" @enter="openMsg"></qs-password>
       </div>
       <div>
         <div v-if="err" class="note coral"><i class="ic i-alert"></i><span>{{ err }}</span></div>
@@ -809,8 +809,8 @@ export const BackupView = {
     <div class="head"><button class="back" @click="C.back()"><i class="ic i-back"></i></button><div class="grow"><h1 style="font-size:19px">نسخة احتياطية</h1></div></div>
     <div class="grid2" style="gap:18px;align-items:start;margin-top:12px">
       <div class="card"><div class="t-title">إنشاء نسخة</div><div class="t-small" style="margin-top:4px">قائمة الخزنات، جهات الاتصال، وهويتك، في ملف واحد مشفّر بكلمة مرور. الحاويات نفسها لا تُنسخ.</div>
-        <label class="lbl">كلمة المرور</label><qs-field v-model="pw" icon="key" password></qs-field><qs-strength :pw="pw"></qs-strength>
-        <qs-field v-model="confirm" password placeholder="أعد كتابتها" style="margin-top:8px"></qs-field>
+        <label class="lbl">كلمة المرور</label><qs-password v-model="pw" meter generate @generated="confirm = $event"></qs-password>
+        <qs-password v-model="confirm" :match="pw" placeholder="أعد كتابتها" style="margin-top:8px"></qs-password>
         <button class="btn primary" style="margin-top:12px;width:100%" :disabled="busy || !pw || pw !== confirm" @click="make"><i class="ic i-archive"></i>احفظ النسخة…</button></div>
       <div class="card"><div class="t-title">استرجاع</div><div class="t-small" style="margin-top:4px">من نسخة أنشأتها هنا أو على الهاتف. يُضاف ما فيها دون حذف ما لديك.</div>
         <button class="btn secondary" style="margin-top:14px;width:100%" @click="restore"><i class="ic i-restore"></i>اختر ملف النسخة…</button></div>

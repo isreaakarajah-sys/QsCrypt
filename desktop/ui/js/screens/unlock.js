@@ -229,7 +229,7 @@ export const Unlock = {
         </template>
         <template v-if="qsMode !== 'identity' || kind !== 'qscrypt'">
           <label class="lbl">{{ kind === 'bitlocker' ? 'كلمة المرور أو مفتاح الاسترداد (48 رقماً)' : kind === 'qscrypt' && qsMode === 'recovery' ? 'مفتاح الاسترداد' : 'كلمة المرور' }}</label>
-          <qs-field v-model="pw" icon="key" password autofocus @enter="open()"></qs-field>
+          <qs-password v-model="pw" lg autofocus :error="!!err" :icon="qsMode === 'recovery' && kind === 'qscrypt' ? 'shield' : 'key'" @enter="open()"></qs-password>
         </template>
         <div v-else class="note" style="margin-top:12px"><i class="ic i-users"></i><span>تُفتح بمفتاح هويتك المحفوظ على هذا الحاسوب، إن كانت الحاوية مشفّرة لك.</span></div>
         <div v-if="isVc" class="grid2" style="margin-top:0">
@@ -237,7 +237,7 @@ export const Unlock = {
           <div><label class="lbl">ملفات المفاتيح</label><keyfiles v-model="keyfiles"></keyfiles></div>
         </div>
         <div v-if="err" class="note coral" style="margin-top:12px"><i class="ic i-alert"></i><span>{{ err }}</span></div>
-        <div v-else class="note" style="margin-top:14px"><i class="ic i-info"></i><span>{{ kind === 'bitlocker' ? 'يفتح أقراص BitLocker المشفّرة بكلمة مرور أو بمفتاح الاسترداد.' : kind === 'qscrypt' ? 'حاوية QsCrypt: AES وTwofish وSerpent معاً، ومفتاح مشتق بـ Argon2id.' : 'الحاوية تبدو بيانات عشوائية، وهذا طبيعي. يتعرّف التطبيق على صيغتها وخوارزمياتها تلقائياً بعد إدخال كلمة المرور.' }}</span></div>
+        <div v-else class="note" style="margin-top:14px"><i class="ic i-info"></i><span>{{ kind === 'bitlocker' ? 'يفتح أقراص BitLocker المشفّرة بكلمة مرور أو بمفتاح الاسترداد.' : kind === 'qscrypt' ? 'حاوية QsCrypt: خوارزميتها محفوظة فيها وتُعرف تلقائياً، والمفتاح مشتق بـ Argon2id.' : 'الحاوية تبدو بيانات عشوائية، وهذا طبيعي. يتعرّف التطبيق على صيغتها وخوارزمياتها تلقائياً بعد إدخال كلمة المرور.' }}</span></div>
       </div>
       <div>
         <label class="lbl">&nbsp;</label>
@@ -248,7 +248,7 @@ export const Unlock = {
         </div>
         <div v-if="protect && isVc && !readOnly" class="card" style="margin-top:10px;padding:10px 12px">
           <label class="lbl" style="margin-top:0">كلمة مرور المجلد المخفي</label>
-          <qs-field v-model="hpw" icon="key" password></qs-field>
+          <qs-password v-model="hpw"></qs-password>
           <div class="grid2"><div><label class="lbl">PIM المخفي</label><qs-field v-model="hpim" mono></qs-field></div><div><label class="lbl">مفاتيحه</label><keyfiles v-model="hkeyfiles"></keyfiles></div></div>
         </div>
         <button v-if="isVc" class="btn ghost" style="margin-top:6px;color:var(--brass);padding:0 6px" @click="advanced = !advanced"><i class="ic i-sliders s16"></i>خيارات متقدمة</button>

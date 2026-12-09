@@ -4,7 +4,7 @@
 import { createApp, computed, onMounted, ref, watch } from './vendor/vue.esm-browser.prod.js';
 import * as C from './core.js';
 import { S, invoke, on, appWindow, webview } from './core.js';
-import { QsSwitch, SetRow, QsField, QsChips, QsSelect, QsProgress, QsMenu, PinPad, PatternPad, QsStrength, Keyfiles, PasswordEntry } from './ui.js';
+import { QsSwitch, SetRow, QsField, QsChips, QsSelect, QsProgress, QsMenu, PinPad, PatternPad, QsStrength, Keyfiles, PasswordEntry, QsPassword } from './ui.js';
 import { Splash, Activation, LockSetup, LockScreen, loadFonts } from './screens/boot.js';
 import { Home, openPaths } from './screens/home.js';
 import { Unlock } from './screens/unlock.js';
@@ -37,10 +37,16 @@ const RAIL = [
 const TitleBar = {
   setup() {
     const focused = ref(true);
+    const maxed = ref(false);
     const w = appWindow();
     onMounted(async () => {
       w.onFocusChanged(({ payload }) => (focused.value = payload));
+      // A resizable window: the maximize button follows its state.
+      const sync = async () => { try { maxed.value = await w.isMaximized(); } catch { /* older API */ } };
+      sync();
+      try { w.onResized(sync); } catch { /* older API */ }
     });
+    const toggleMax = async () => { try { await w.toggleMaximize(); maxed.value = await w.isMaximized(); } catch { /* not allowed */ } };
     const where = computed(() => {
       const t = C.top();
       if (!t) return '';
@@ -51,10 +57,11 @@ const TitleBar = {
     const jobs = computed(() => C.runningJobs().length);
     const lockAll = async () => { await C.closeAllSessions(); C.toast('أُقفلت كل الخزنات'); };
     const disguised = computed(() => S.screen === 'calc');
-    // A fixed 960x600 window: no maximize, by button or by double click.
-    return { S, focused, where, open, jobs, lockAll, disguised,
+    // Drag to move, double click to maximize or restore.
+    return { S, focused, where, open, jobs, lockAll, disguised, maxed, toggleMax,
       min: () => w.minimize(), close: () => w.close(),
-      showJobs: () => (S.jobsOpen = !S.jobsOpen), drag: (e) => { if (e.buttons === 1 && e.detail === 1) w.startDragging(); } };
+      showJobs: () => (S.jobsOpen = !S.jobsOpen),
+      drag: (e) => { if (e.buttons !== 1) return; if (e.detail === 2) toggleMax(); else if (e.detail === 1) w.startDragging(); } };
   },
   template: `<div class="titlebar" :class="{blur: !focused}">
     <div class="drag" @mousedown="drag">
@@ -75,6 +82,7 @@ const TitleBar = {
     </div>
     <div class="ctl">
       <button title="تصغير" @click="min"><svg viewBox="0 0 10 10"><path d="M1 5h8"/></svg></button>
+      <button :title="maxed ? 'استعادة' : 'تكبير'" @click="toggleMax"><svg viewBox="0 0 10 10"><path v-if="!maxed" d="M1.5 1.5h7v7h-7z"/><path v-else d="M3 1.5h5.5V7M1.5 3h5.5v5.5H1.5z"/></svg></button>
       <button class="x" title="إغلاق" @click="close"><svg viewBox="0 0 10 10"><path d="M2 2l6 6M8 2l-6 6"/></svg></button>
     </div>
   </div>`,
@@ -218,11 +226,12 @@ async function boot() {
   await C.loadProfile('main');
   S.pendingPaths = S.info.launch || [];
   try { await invoke('set_protected', { on: !!S.global.protectScreen }); } catch { /* old Windows */ }
+  if (S.global.uiZoom && S.global.uiZoom !== 1) { try { await invoke('set_ui_zoom', { zoom: S.global.uiZoom }); } catch { /* older build */ } }
   if (S.global.disguised) await invoke('set_disguise', { on: true });
   if (S.info.fonts) await loadFonts();
 
   const app = createApp(Root);
-  for (const [k, v] of Object.entries({ QsSwitch, SetRow, QsField, QsChips, QsSelect, QsProgress, PinPad, PatternPad, QsStrength, Keyfiles, QrImg, PasswordEntry })) app.component(k, v);
+  for (const [k, v] of Object.entries({ QsSwitch, SetRow, QsField, QsChips, QsSelect, QsProgress, PinPad, PatternPad, QsStrength, Keyfiles, QrImg, PasswordEntry, QsPassword })) app.component(k, v);
   app.config.errorHandler = (err) => { console.error(err); C.fail('خطأ في الواجهة: ' + (err && err.message ? err.message : err)); };
   app.mount('#app');
   if (window.__PREVIEW_FONTS !== undefined) window.__qs = { S, C };
@@ -315,6 +324,10 @@ webview().onDragDropEvent((e) => {
 
 window.addEventListener('keydown', (e) => {
   if (e.ctrlKey && (e.key === 'l' || e.key === 'L')) { e.preventDefault(); lockNow('key'); }
+  // The size of the interface: Ctrl + / Ctrl - / Ctrl 0.
+  else if (e.ctrlKey && (e.key === '=' || e.key === '+')) { e.preventDefault(); C.setUiZoom((S.global.uiZoom || 1) + 0.1).then((v) => C.toast(`حجم الواجهة ${Math.round(v * 100)}%`)); }
+  else if (e.ctrlKey && e.key === '-') { e.preventDefault(); C.setUiZoom((S.global.uiZoom || 1) - 0.1).then((v) => C.toast(`حجم الواجهة ${Math.round(v * 100)}%`)); }
+  else if (e.ctrlKey && e.key === '0') { e.preventDefault(); C.setUiZoom(1).then(() => C.toast('حجم الواجهة 100%')); }
   else if (e.key === 'Escape') {
     if (S.menu) S.menu = null;
     else if (S.dialogs.length) { const d = S.dialogs[S.dialogs.length - 1]; if (d.dismissable !== false) C.closeDialog(d, null); }

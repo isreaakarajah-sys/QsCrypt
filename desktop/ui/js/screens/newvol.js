@@ -168,7 +168,7 @@ export const NewVolume = {
     const sizeText = computed(() => C.size(bytes.value));
     const fillText = computed(() => (f.hidden || f.fill === 0 ? 'يُكتب القرص كاملاً مشفّراً، وقد يستغرق ذلك دقائق للأحجام الكبيرة.' : f.fill === 1 ? 'تهيئة سريعة الآن، ثم تُملأ المساحة الفارغة ببيانات مشفّرة في الخلفية.' : 'تهيئة سريعة فقط: المساحة الفارغة لا تُملأ (أسرع، وأقل إخفاءً لكمية البيانات).'));
     // QsCrypt: the eight VeraCrypt ciphers, the original cascade first and recommended.
-    const QS_EAS = [5, 1, 2, 3, 4, 6, 7, 8].map((v) => ({ value: v, label: (EAS.find((e) => e.value === v) || {}).label + (v === 5 ? ' · الافتراضي، موصى به' : '') }));
+    const QS_EAS = [5, 1, 2, 3, 4, 6, 7, 8].map((v) => ({ value: v, label: (EAS.find((e) => e.value === v) || {}).label + (v === 5 ? ' (الافتراضية)' : '') }));
     const KDFS = [{ value: 'normal', label: 'عادي · 64MB · موصى به' }, { value: 'strong', label: 'قوي · 256MB' }, { value: 'max', label: 'أقصى · 1GB' }];
     return { QS_EAS, KDFS, ALGO, marked, props, step, target, format, vc, qs, bl, f, prot, maxHidden, busy, err, bytes, fsChoice, problems, create, cancel, next, choose, s1, sizeText, fillText, EAS, VC_PRFS, TC_PRFS, SIZES, METHODS, MIB, summary, C, S };
   },
@@ -191,7 +191,7 @@ export const NewVolume = {
         <div class="t-label" style="margin:16px 0 8px">الصيغة</div>
         <div style="display:flex;flex-direction:column;gap:8px">
           <button class="fmt" :class="{on: format === 'VeraCrypt'}" @click="format = 'VeraCrypt'"><span class="radio"></span><div style="flex:1"><div style="display:flex;gap:8px;align-items:center"><span class="t-item">VeraCrypt</span><span class="tag brass">موصى به</span></div><div class="t-small">يُفتح على أي حاسوب ببرنامج VeraCrypt، وعلى هذا التطبيق. يدعم المجلد المخفي وملفات المفاتيح.</div></div></button>
-          <button class="fmt" :class="{on: format === 'QsCrypt'}" @click="format = 'QsCrypt'"><span class="radio"></span><div style="flex:1"><div style="display:flex;gap:8px;align-items:center"><span class="t-item">QsCrypt</span><span class="tag mint">الأقوى</span></div><div class="t-small">AES وTwofish وSerpent معاً مع Argon2id، ومزايا الحماية كربط جهات الاتصال وكلمة الطوارئ. يُفتح بـ QsCrypt فقط.</div></div></button>
+          <button class="fmt" :class="{on: format === 'QsCrypt'}" @click="format = 'QsCrypt'"><span class="radio"></span><div style="flex:1"><div style="display:flex;gap:8px;align-items:center"><span class="t-item">QsCrypt</span><span class="tag mint">الأقوى</span></div><div class="t-small">تختار خوارزميتها (الافتراضية AES وTwofish وSerpent معاً) وقوة Argon2id، ومعها مزايا الحماية كربط جهات الاتصال وكلمة الطوارئ. يُفتح بـ QsCrypt فقط.</div></div></button>
           <button class="fmt" :class="{on: format === 'BitLocker'}" @click="format = 'BitLocker'"><span class="radio"></span><div style="flex:1"><div style="display:flex;gap:8px;align-items:center"><span class="t-item">BitLocker</span><span class="tag outline">ويندوز</span></div><div class="t-small">ملف VHD يفتحه ويندوز مباشرة دون أي برنامج: انقر عليه مرتين ثم أدخل كلمة المرور.</div></div></button>
           <button class="fmt" :class="{on: format === 'TrueCrypt'}" @click="format = 'TrueCrypt'"><span class="radio"></span><div style="flex:1"><span class="t-item">TrueCrypt</span><div class="t-small">للتوافق مع البرامج القديمة فقط. حمايته أضعف من VeraCrypt.</div></div></button>
         </div>
@@ -211,9 +211,8 @@ export const NewVolume = {
         <label class="lbl">نظام الملفات</label>
         <qs-chips v-model="f.fs" :options="[{value:'',label:'تلقائي (' + (fsChoice === 'exfat' ? 'exFAT' : 'FAT') + ')'},{value:'exfat',label:'exFAT'},{value:'fat',label:'FAT'}]"></qs-chips>
         <label class="lbl">{{ qs && prot.recipients.length ? 'كلمة المرور (اختيارية مع جهات الاتصال)' : 'كلمة المرور' }}</label>
-        <qs-field v-model="f.pw" icon="key" password></qs-field>
-        <qs-strength :pw="f.pw"></qs-strength>
-        <qs-field v-model="f.confirm" password placeholder="أعد كتابتها" style="margin-top:8px"><i v-if="f.confirm && f.confirm === f.pw" class="ic s16 i-check mint"></i></qs-field>
+        <qs-password v-model="f.pw" meter generate @generated="f.confirm = $event"></qs-password>
+        <qs-password v-model="f.confirm" :match="f.pw" placeholder="أعد كتابتها" style="margin-top:8px"></qs-password>
       </div>
       <div>
         <template v-if="vc">
@@ -242,8 +241,8 @@ export const NewVolume = {
         <div v-if="f.hidden && vc" class="card" style="margin-top:10px;padding:10px 12px">
           <div class="t-label">المجلد المخفي {{ maxHidden > 0 ? '(حتى ' + Math.floor(maxHidden / MIB) + ' MB)' : '' }}</div>
           <div style="display:flex;gap:8px;align-items:center;margin-top:6px"><qs-field v-model="f.hiddenMb" mono placeholder="حجمه" style="width:130px"></qs-field><span class="t-small">MB</span></div>
-          <qs-field v-model="f.hpw" icon="key" password placeholder="كلمة مرور المخفي" style="margin-top:8px"></qs-field>
-          <qs-field v-model="f.hconfirm" password placeholder="أعد كتابتها" style="margin-top:8px"></qs-field>
+          <qs-password v-model="f.hpw" meter generate placeholder="كلمة مرور المخفي" style="margin-top:8px" @generated="f.hconfirm = $event"></qs-password>
+          <qs-password v-model="f.hconfirm" :match="f.hpw" placeholder="أعد كتابتها" style="margin-top:8px"></qs-password>
           <div class="grid2"><div><label class="lbl">PIM المخفي</label><qs-field v-model="f.hpim" mono></qs-field></div><div><label class="lbl">مفاتيحه</label><keyfiles v-model="f.hkeyfiles"></keyfiles></div></div>
         </div>
         <template v-if="qs"><set-row v-if="!props.usb" icon="mask" title="موّهها بعد الإنشاء" sub="امتداد آخر، أو داخل فيديو أو صورة أو PDF يعمل عادياً" v-model="f.disguise"></set-row><div class="grid2" style="margin-top:10px">

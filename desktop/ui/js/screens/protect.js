@@ -200,7 +200,7 @@ export const ProtectionEditor = {
     </div>
     <set-row icon="key" title="مفتاح استرداد" sub="مفتاح طويل يفتحه إن نسيت كلمة المرور؛ يُعرض لك مرة واحدة" :model-value="props.p.recovery" @update:model-value="props.p.recovery = $event"></set-row>
     <set-row icon="mask" title="كلمة مرور طوارئ" sub="إن أُجبرت على الفتح: تبدو كأنها خاطئة وتُتلف المحتوى بصمت" :model-value="props.p.duress" @update:model-value="props.p.duress = $event">
-      <template #below><qs-field v-if="props.p.duress" v-model="props.p.duressPassword" password placeholder="كلمة الطوارئ (مختلفة عن الأصلية)" style="margin-top:8px" @click.stop></qs-field></template>
+      <template #below><qs-password v-if="props.p.duress" v-model="props.p.duressPassword" placeholder="كلمة الطوارئ (مختلفة عن الأصلية)" style="margin-top:8px" @click.stop></qs-password></template>
     </set-row>
     <set-row v-if="props.file" icon="edit" title="توقيع باسمي" sub="يعرف المستلم أن الملف منك ولم يُعدَّل" :model-value="props.p.sign" @update:model-value="props.p.sign = $event"></set-row>
     <div class="row hdr"><div class="tx"><div class="b">سياسات (معطّلة افتراضياً)</div></div></div>

@@ -152,6 +152,7 @@ export function count(n, [one, two, few, many]) {
 }
 
 export function ago(ms) {
+  if (!Number.isFinite(ms) || ms <= 0) return '';
   const s = Math.max(0, Math.round((S.now - ms) / 1000));
   if (s < 60) return 'الآن';
   const m = Math.round(s / 60);
@@ -330,6 +331,7 @@ export function saveProfile() {
 }
 
 export const GLOBAL_DEFAULTS = {
+  uiZoom: 1, // the size of everything in the window (Settings, Ctrl +/-/0)
   secretKind: '', // 'pin' | 'pattern' | 'password' | 'none' ('' = not set up yet)
   pinSalt: '', pinHash: '', duressSalt: '', duressHash: '',
   failCount: 0, lockUntil: 0,
@@ -612,6 +614,15 @@ export async function isOwner(s) {
   if (!id) return false;
   const r = await new Call('id.public').blob('identity', id).run();
   return r.ok && (r.json.signKey || '').toLowerCase() === pol.owner.toLowerCase();
+}
+
+/** The size of everything in the window: 0.7 to 1.5, kept in the settings. */
+export async function setUiZoom(z) {
+  const v = Math.round(Math.min(1.5, Math.max(0.7, Number(z) || 1)) * 100) / 100;
+  S.global.uiZoom = v;
+  saveGlobal();
+  try { await invoke('set_ui_zoom', { zoom: v }); } catch { /* older build */ }
+  return v;
 }
 
 /** The protection policy of an open vault (QsCrypt containers). */

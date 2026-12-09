@@ -96,8 +96,8 @@ export const InPlace = {
           <div class="note"><i class="ic i-info"></i><span>تبقى ملفاتك في مكانها وتُشفَّر قطعة قطعة. إن انقطعت الكهرباء أو فُصل القرص يُكمل التشفير من حيث توقف دون أن يضيع شيء، ويمكن إيقافه مؤقتاً من قائمة العمليات ومتابعته لاحقاً. بعد الاكتمال لا يُفتح القرص إلا بـ QsCrypt.</span></div>
           <div class="note coral" style="margin-top:8px"><i class="ic i-alert"></i><span>أثناء التشفير وبعده قد يقول ويندوز إن القرص «يحتاج إلى تهيئة». اضغط «إلغاء» دائماً: التهيئة تمسح القرص.</span></div>
           <label class="lbl">كلمة المرور</label>
-          <qs-field v-model="pw" icon="key" password></qs-field><qs-strength :pw="pw"></qs-strength>
-          <qs-field v-model="confirm" password placeholder="أعد كتابتها" style="margin-top:8px"><i v-if="confirm && confirm === pw" class="ic s16 i-check mint"></i></qs-field>
+          <qs-password v-model="pw" meter generate @generated="confirm = $event"></qs-password>
+          <qs-password v-model="confirm" :match="pw" placeholder="أعد كتابتها" style="margin-top:8px"></qs-password>
           <div class="t-small muted" style="margin-top:4px">8 أحرف على الأقل. أو اتركها فارغة واختر جهات اتصال تفتحه بهويتها.</div>
           <div class="grid2" style="margin-top:10px">
             <div><label class="lbl">الخوارزمية</label><qs-select v-model="qea" :options="QS_EAS"></qs-select></div>

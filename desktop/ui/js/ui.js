@@ -2,7 +2,7 @@
 // pad, progress bars. Registered globally by app.js.
 
 import { ref, computed, onMounted, onBeforeUnmount, nextTick, watch } from './vendor/vue.esm-browser.prod.js';
-import { S } from './core.js';
+import { S, toast } from './core.js';
 
 export const QsSwitch = {
   props: { modelValue: Boolean, disabled: Boolean },
@@ -221,32 +221,114 @@ export const Keyfiles = {
   </div>`,
 };
 
-/** One field for a password of letters, digits and symbols: show / hide,
- *  a Caps Lock warning and (optionally) a strength meter. No number pad. */
-export const PasswordEntry = {
-  props: { modelValue: String, placeholder: String, autofocus: Boolean, disabled: Boolean, error: Boolean, meter: Boolean },
-  emits: ['update:modelValue', 'enter'],
-  setup(props) {
-    const show = ref(false);
-    const caps = ref(false);
-    const focus = ref(false);
-    const el = ref(null);
+/** A strong password made here: 20 letters and digits without the ones that
+ *  look alike (I l 1 O 0), in groups of five: about 116 bits. */
+export function makePassword() {
+  const A = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+  const r = new Uint32Array(20);
+  crypto.getRandomValues(r);
+  let out = '';
+  for (let i = 0; i < 20; i++) out += (i && i % 5 === 0 ? '-' : '') + A[r[i] % A.length];
+  return out;
+}
+
+/** The password field of the whole app. The dots are drawn by the app (round,
+ *  the same in every font) with a caret of its own; the real input under them
+ *  is a password input, so nothing about typing changes. Show / hide, a Caps
+ *  Lock warning, and on request a strength meter, a generator and a check
+ *  that a second field matches the first. */
+export const QsPassword = {
+  props: { modelValue: String, placeholder: String, autofocus: Boolean, disabled: Boolean, error: Boolean,
+    meter: Boolean, generate: Boolean, match: { type: String, default: null }, lg: Boolean, icon: { type: String, default: 'key' } },
+  emits: ['update:modelValue', 'enter', 'generated'],
+  setup(props, { emit }) {
+    const show = ref(false), caps = ref(false), focus = ref(false);
+    const el = ref(null), track = ref(null);
+    const selA = ref(0), selB = ref(0), width = ref(0);
+    let raf = 0, ro = null;
+    const value = computed(() => props.modelValue || '');
+    const n = computed(() => value.value.length);
+    // 15 px a dot, closer for long passwords (down to 8 px); past that the row
+    // slides so the caret stays in view.
+    const pitch = computed(() => Math.max(8, Math.min(props.lg ? 17 : 15, ((width.value || 300) - 8) / Math.max(1, n.value))));
+    const off = computed(() => Math.max(0, (n.value - selB.value) * pitch.value - ((width.value || 300) - 6)));
+    const dotAt = (i) => (n.value - i - 0.5) * pitch.value - off.value; // from the right end
+    const caretAt = computed(() => (n.value - selB.value) * pitch.value - off.value);
+    const level = computed(() => strength(value.value));
+    const matchState = computed(() => {
+      if (props.match === null || !value.value) return '';
+      if (value.value === props.match) return 'ok';
+      return props.match.startsWith(value.value) ? '' : 'bad';
+    });
+    const sync = () => {
+      const i = el.value;
+      if (i && (i.selectionStart !== selA.value || i.selectionEnd !== selB.value)) { selA.value = i.selectionStart || 0; selB.value = i.selectionEnd || 0; }
+    };
+    const poll = () => { sync(); raf = requestAnimationFrame(poll); };
+    const measure = () => { if (track.value) width.value = track.value.clientWidth; };
+    const onFocus = () => { focus.value = true; measure(); cancelAnimationFrame(raf); raf = requestAnimationFrame(poll); };
+    const onBlur = () => { focus.value = false; caps.value = false; cancelAnimationFrame(raf); };
     const keys = (e) => { if (e.getModifierState) caps.value = e.getModifierState('CapsLock'); };
-    onMounted(() => { if (props.autofocus) nextTick(() => el.value && el.value.focus()); });
     const refocus = () => nextTick(() => el.value && el.value.focus());
-    return { show, caps, focus, el, keys, refocus };
+    // A click among the dots puts the caret between the two nearest; a double
+    // click selects them all.
+    const place = (e) => {
+      if (show.value || props.disabled || !el.value) return;
+      e.preventDefault();
+      const r = track.value.getBoundingClientRect();
+      const k = n.value - Math.round((r.right - e.clientX + off.value) / pitch.value);
+      const at = Math.max(0, Math.min(n.value, k));
+      el.value.focus();
+      if (e.detail >= 2) el.value.select(); else el.value.setSelectionRange(at, at);
+      sync();
+    };
+    const toggle = () => { show.value = !show.value; refocus(); };
+    const gen = () => {
+      const pw = makePassword();
+      show.value = true;
+      emit('update:modelValue', pw);
+      emit('generated', pw);
+      toast('كلمة مرور قوية ظاهرة أمامك. احفظها في مكان آمن قبل المتابعة');
+      refocus();
+    };
+    onMounted(() => {
+      measure();
+      if (window.ResizeObserver && track.value) { ro = new ResizeObserver(measure); ro.observe(track.value); }
+      if (props.autofocus) refocus();
+    });
+    onBeforeUnmount(() => { cancelAnimationFrame(raf); if (ro) ro.disconnect(); });
+    watch(() => props.modelValue, () => nextTick(sync));
+    return { show, caps, focus, el, track, selA, selB, n, pitch, dotAt, caretAt, level, matchState, STRENGTH, keys, onFocus, onBlur, place, toggle, gen };
   },
-  template: `<div class="pwentry" :class="{focus, error, disabled}">
-    <div class="pwbox">
-      <i class="ic i-key"></i>
-      <input ref="el" :type="show ? 'text' : 'password'" :value="modelValue" :placeholder="placeholder" :disabled="disabled" dir="ltr"
-        spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="كلمة المرور"
-        @input="$emit('update:modelValue', $event.target.value)" @keydown="keys" @keyup="keys" @focus="focus = true" @blur="focus = false; caps = false" @keydown.enter="$emit('enter')">
-      <button type="button" class="eye" tabindex="-1" :title="show ? 'إخفاء' : 'إظهار'" @mousedown.prevent @click="show = !show; refocus()"><i class="ic" :class="show ? 'i-eyeoff' : 'i-eye'"></i></button>
+  template: `<div class="qpw" :class="{focus, error, disabled, lg, shown: show, ok: matchState === 'ok', bad: matchState === 'bad'}">
+    <div class="qpw-box">
+      <span class="qpw-tile"><i class="ic" :class="matchState === 'ok' ? 'i-check' : 'i-' + icon"></i></span>
+      <div ref="track" class="qpw-track" @mousedown="place">
+        <input ref="el" :type="show ? 'text' : 'password'" :value="modelValue" :placeholder="placeholder" :disabled="disabled" dir="ltr"
+          spellcheck="false" autocomplete="off" autocapitalize="off" :aria-label="placeholder || 'كلمة المرور'"
+          @input="$emit('update:modelValue', $event.target.value)" @keydown="keys" @keyup="keys" @focus="onFocus" @blur="onBlur" @keydown.enter="$emit('enter')">
+        <div v-if="!show" class="qpw-dots" aria-hidden="true">
+          <i v-for="i in n" :key="i" :class="{sel: focus && i - 1 >= selA && i - 1 < selB}" :style="{right: dotAt(i - 1) + 'px', '--w': pitch + 'px'}"></i>
+          <b v-if="focus && selA === selB" :key="'c' + selB + '.' + n" class="qpw-caret" :style="{right: (caretAt - 1) + 'px'}"></b>
+        </div>
+      </div>
+      <span v-if="caps && focus" class="qpw-caps" title="Caps Lock مفعّل"><i class="ic s14 i-alert"></i>Caps</span>
+      <i v-if="matchState === 'bad'" class="ic s16 i-close qpw-bad" title="غير متطابقة"></i>
+      <button v-if="generate" type="button" class="qpw-btn" tabindex="-1" title="كلمة مرور قوية عشوائية" @mousedown.prevent @click="gen">
+        <svg viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="17" height="17" rx="4"/><circle cx="8.5" cy="8.5" r="1.3"/><circle cx="15.5" cy="8.5" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="8.5" cy="15.5" r="1.3"/><circle cx="15.5" cy="15.5" r="1.3"/></svg>
+      </button>
+      <button type="button" class="qpw-btn" tabindex="-1" :title="show ? 'إخفاء' : 'إظهار'" @mousedown.prevent @click="toggle"><i class="ic" :class="show ? 'i-eyeoff' : 'i-eye'"></i></button>
     </div>
-    <div class="pwfoot">
-      <qs-strength v-if="meter" :pw="modelValue"></qs-strength>
-      <span v-if="caps" class="caps"><i class="ic s14 i-alert"></i>Caps Lock مفعّل</span>
+    <div v-if="(meter && modelValue) || matchState === 'bad'" class="qpw-foot">
+      <template v-if="meter && modelValue">
+        <span class="qpw-meter" :class="'s' + level"><i v-for="k in 4" :key="k" :class="{on: k <= level}"></i></span>
+        <span class="qpw-level">{{ STRENGTH[level] }}</span>
+        <span class="qpw-count">{{ n }}</span>
+      </template>
+      <span v-else class="qpw-level coral">غير متطابقة</span>
     </div>
   </div>`,
 };
+
+/** The app lock's password: the same field, larger. */
+export const PasswordEntry = { ...QsPassword, props: { ...QsPassword.props, lg: { type: Boolean, default: true } } };

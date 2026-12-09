@@ -264,6 +264,7 @@ fn run(elevated_restart: bool) {
         })
         .invoke_handler(tauri::generate_handler![
             device_id,
+            set_ui_zoom,
             app_ready,
             app_info,
             app_quit,
@@ -344,28 +345,29 @@ fn run(elevated_restart: bool) {
 
 // ---------------------------------------------------------------- commands
 
-/// The window is laid out for 960 × 600 and shown a third larger (1280 ×
-/// 800) when the screen has room, less when it has not: the page is zoomed
-/// to match, so everything grows together and stays sharp. It is still
-/// hidden here, so the change is never seen.
+/// The window opens at 1200 × 760 (less on a small screen: room is left for
+/// the taskbar and a margin), resizable and maximizable; the page keeps its
+/// designed size (no zoom: the person picks one in Settings, see
+/// set_ui_zoom). It is still hidden here, so the change is never seen.
 fn fit_window(w: &WebviewWindow) {
-    const BASE_W: f64 = 960.0;
-    const BASE_H: f64 = 600.0;
-    let mut zoom: f64 = 4.0 / 3.0;
+    let (mut width, mut height) = (1200.0_f64, 760.0_f64);
     let monitor = w.current_monitor().ok().flatten().or_else(|| w.primary_monitor().ok().flatten());
     if let Some(m) = monitor {
         let s = m.scale_factor();
         let (mw, mh) = (m.size().width as f64 / s, m.size().height as f64 / s);
-        // Room for the taskbar and a margin around the window.
-        zoom = zoom.min((mw - 48.0) / BASE_W).min((mh - 112.0) / BASE_H);
+        width = width.min(mw - 48.0).max(900.0);
+        height = height.min(mh - 112.0).max(580.0);
     }
-    if zoom <= 1.01 {
-        return;
-    }
-    if w.set_zoom(zoom).is_ok() {
-        let _ = w.set_size(tauri::LogicalSize::new((BASE_W * zoom).round(), (BASE_H * zoom).round()));
-        let _ = w.center();
-    }
+    let _ = w.set_size(tauri::LogicalSize::new(width.round(), height.round()));
+    let _ = w.center();
+}
+
+/// The size of everything in the window (Settings > interface size, and
+/// Ctrl + / Ctrl - / Ctrl 0): 70 % to 150 %.
+#[tauri::command]
+fn set_ui_zoom(window: WebviewWindow, zoom: f64) -> Result<(), String> {
+    let z = if zoom.is_finite() { zoom.clamp(0.7, 1.5) } else { 1.0 };
+    window.set_zoom(z).map_err(|e| e.to_string())
 }
 
 /// The first screen is drawn: show the window (it starts hidden, so there is
