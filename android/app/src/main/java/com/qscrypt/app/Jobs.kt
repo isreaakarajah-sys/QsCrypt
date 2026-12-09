@@ -16,6 +16,7 @@ import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -43,6 +44,8 @@ import java.util.concurrent.atomic.AtomicLong
  * secrets) so they can continue after the app was closed.
  */
 object Jobs {
+    /** Moves after each file an import put into a vault: open lists read it again at once. */
+    var importedTick by mutableIntStateOf(0)
     enum class State { Queued, Running, Paused, Done, Failed, Cancelled }
 
     class Job(val id: Long, val kind: String, val title: String, val vaults: List<Long>, var spec: JSONObject?) {

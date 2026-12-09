@@ -276,6 +276,11 @@ object Prefs {
         get() = sp.getBoolean("grid_view", false)
         set(v) = sp.edit().putBoolean("grid_view", v).apply()
 
+    /** The safe-dial animation after the right code. */
+    var unlockAnimation: Boolean
+        get() = sp.getBoolean("unlock_animation", true)
+        set(v) = sp.edit().putBoolean("unlock_animation", v).apply()
+
     /** How vault folders are sorted: 0 name, 1 date, 2 size. */
     var sortBy: Int
         get() = sp.getInt("sort_by", 0)

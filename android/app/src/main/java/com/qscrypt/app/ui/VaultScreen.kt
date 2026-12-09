@@ -194,7 +194,8 @@ fun VaultScreen(handle: Long, path: String) {
 
     BackHandler(enabled = selecting) { selected = emptySet() }
 
-    LaunchedEffect(path, refresh) {
+    // Also after each imported file, so what is added shows at once.
+    LaunchedEffect(path, refresh, Jobs.importedTick) {
         val r = Reply(withContext(Dispatchers.IO) { QsCore.list(handle, path) })
         if (r.ok) {
             entries = parseEntries(r.json)
@@ -604,7 +605,11 @@ fun VaultScreen(handle: Long, path: String) {
             } else {
                 Row(Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 22.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Box(Modifier.weight(1.4f)) {
-                        PrimaryButton("أضف", icon = R.drawable.ic_plus) { addMenu = true }
+                        // One step: files straight away; a folder or the camera from the second button.
+                        PrimaryButton("أضف", icon = R.drawable.ic_plus) {
+                            AppState.pickerOpen = true
+                            importer.launch(arrayOf("*/*"))
+                        }
                         DropdownMenu(expanded = addMenu, onDismissRequest = { addMenu = false }, containerColor = Qs.surface) {
                             DropdownMenuItem(text = { Text("ملفات من الجهاز", style = T.item) }, onClick = {
                                 addMenu = false
@@ -620,9 +625,13 @@ fun VaultScreen(handle: Long, path: String) {
                                 addMenu = false
                                 AppState.push(Screen.Camera(handle, path))
                             })
+                            DropdownMenuItem(text = { Text("مجلد جديد", style = T.item) }, onClick = {
+                                addMenu = false
+                                newFolder = true
+                            })
                         }
                     }
-                    SecondaryButton("مجلد جديد", modifier = Modifier.weight(1f), icon = R.drawable.ic_folderplus) { newFolder = true }
+                    SecondaryButton("المزيد", modifier = Modifier.weight(1f), icon = R.drawable.ic_folderplus) { addMenu = true }
                 }
             }
         }

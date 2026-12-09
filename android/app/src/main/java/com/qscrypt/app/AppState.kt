@@ -72,6 +72,8 @@ object AppState {
     val sessions = mutableStateListOf<Session>()
     var containers by mutableStateOf<List<Container>>(emptyList())
     var locked by mutableStateOf(true)
+    /** The safe-dial animation is playing over the app (just unlocked). */
+    var unlockAnim by mutableStateOf(false)
     var selfTest by mutableStateOf<SelfTest?>(null)
     /** The opening screen is shown once per launch of the app process. */
     var splashDone by mutableStateOf(false)

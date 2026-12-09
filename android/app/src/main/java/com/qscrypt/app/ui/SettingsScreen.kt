@@ -162,6 +162,7 @@ fun SettingsScreen() {
     var askRemoveDuress by remember { mutableStateOf(false) }
     val decoy = Profile.decoy
     var closeOnLock by remember { mutableStateOf(Prefs.closeVaultsOnLock) }
+    var unlockAnim by remember { mutableStateOf(Prefs.unlockAnimation) }
     var screenOff by remember { mutableStateOf(Prefs.closeOnScreenOff) }
     var idle by remember { mutableIntStateOf(Prefs.idleCloseMinutes) }
     var notice by remember { mutableStateOf(Prefs.openVaultsNotice) }
@@ -331,6 +332,14 @@ fun SettingsScreen() {
                 }
                 SettingRow(R.drawable.ic_alert, "سجل المحاولات الفاشلة", if (attempts > 0) "$attempts جديدة" else "كل رمز أو كلمة مرور خاطئة", onClick = { AppState.push(Screen.Attempts) }) {
                     if (attempts > 0) Tag("$attempts", TagKind.Coral)
+                }
+            }
+            Section("حركة فتح الخزنة") {
+                SettingRow(R.drawable.ic_lock, "عند فتح التطبيق", "يدور الشعار كقفل خزنة مع اهتزاز خفيف عند كل تكّة") {
+                    QsSwitch(unlockAnim) {
+                        unlockAnim = it
+                        Prefs.unlockAnimation = it
+                    }
                 }
             }
             Section("إغلاق الخزنات") {

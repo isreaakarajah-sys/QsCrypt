@@ -231,6 +231,7 @@ fun QsApp() {
                         }
                     }
                 }
+                if (AppState.unlockAnim) com.qscrypt.app.ui.UnlockAnimation(onDone = { AppState.unlockAnim = false })
                 // Edge to edge: the portal opens over the whole screen.
                 if (splashing) SplashScreen(exit, onDone = { AppState.splashDone = true })
             }

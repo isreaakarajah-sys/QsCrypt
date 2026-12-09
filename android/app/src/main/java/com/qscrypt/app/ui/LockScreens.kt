@@ -93,6 +93,7 @@ fun noteUnlocked() {
     AppState.attemptsToReport = Prefs.attemptsLog().count { it.time > since && (it.kind == "app" || it.kind == "calc") }
     if (AppState.attemptsToReport == 0) Prefs.attemptsSeen = System.currentTimeMillis()
     AppState.pinPassed = false
+    if (Prefs.unlockAnimation) AppState.unlockAnim = true
     AppState.locked = false
 }
 

@@ -12,6 +12,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import kotlinx.coroutines.launch
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
@@ -109,7 +112,7 @@ private fun rememberExport(handle: Long, path: String, name: String, onJob: (Job
 /** One picture, pinch to zoom, double tap to zoom in or out; swipes go to the pager when not zoomed. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ZoomablePicture(handle: Long, path: String, size: Long, name: String, onZoomed: (Boolean) -> Unit) {
+private fun ZoomablePicture(handle: Long, path: String, size: Long, name: String, rotation: Float = 0f, onSize: (Int, Int) -> Unit = { _, _ -> }, onZoomed: (Boolean) -> Unit) {
     val img by produceState<Any?>(null, path) {
         value = withContext(Dispatchers.IO) {
             if (size > MAX_PICTURE) return@withContext "الصورة أكبر من أن تُعرض هنا (${humanSize(size)})."
@@ -138,7 +141,12 @@ private fun ZoomablePicture(handle: Long, path: String, size: Long, name: String
         when (val v = img) {
             null -> CircularProgressIndicator(color = Qs.brass, strokeWidth = 2.dp, modifier = Modifier.size(30.dp))
             is String -> Text(v, style = T.body.copy(color = Qs.muted), textAlign = TextAlign.Center, modifier = Modifier.padding(32.dp))
-            is ImageBitmap -> Image(
+            is ImageBitmap -> {
+                // Fades in once decoded (pages next to the current one are decoded ahead).
+                var shown by remember(v) { mutableStateOf(false) }
+                LaunchedEffect(v) { shown = true; onSize(v.width, v.height) }
+                val alpha by androidx.compose.animation.core.animateFloatAsState(if (shown) 1f else 0f, androidx.compose.animation.core.tween(280), label = "fade")
+                Image(
                 bitmap = v,
                 contentDescription = name,
                 contentScale = ContentScale.Fit,
@@ -157,13 +165,32 @@ private fun ZoomablePicture(handle: Long, path: String, size: Long, name: String
                         })
                     }
                     .transformable(state, canPan = { scale > 1.01f })
-                    .graphicsLayer(scaleX = scale, scaleY = scale, translationX = offset.x, translationY = offset.y),
+                    .graphicsLayer(scaleX = scale, scaleY = scale, translationX = offset.x, translationY = offset.y, rotationZ = rotation, alpha = alpha),
             )
+            }
         }
     }
 }
 
-/** The pictures of a folder, swiped one after another. Nothing is written to disk. */
+/** A small picture for the strip under the gallery (decoded small, kept in memory only). */
+@Composable
+private fun Thumb(handle: Long, path: String, size: Long) {
+    val img by produceState<ImageBitmap?>(null, path) {
+        value = withContext(Dispatchers.IO) {
+            if (size > MAX_PICTURE) return@withContext null
+            val bytes = runCatching { QsCore.readFile(handle, path, MAX_PICTURE) }.getOrNull() ?: return@withContext null
+            try { runCatching { decodePicture(bytes, 160)?.asImageBitmap() }.getOrNull() } finally { bytes.fill(0) }
+        }
+    }
+    img?.let { Image(bitmap = it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
+}
+
+/**
+ * The pictures of a folder: a dark stage, swiped or moved with the buttons,
+ * zoom and pan, rotation, a slideshow, a strip of thumbnails and the
+ * picture's details. The pages next to the current one are decoded ahead,
+ * so moving is immediate. Nothing is written to disk.
+ */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun GalleryScreen(handle: Long, dir: String, start: String) {
@@ -175,7 +202,7 @@ fun GalleryScreen(handle: Long, dir: String, start: String) {
     }
     val list = pictures
     if (list == null) {
-        Box(Modifier.fillMaxSize().background(VIEWER_BG), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Qs.brass, strokeWidth = 2.dp) }
+        Box(Modifier.fillMaxSize().background(GALLERY_BG), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Qs.brass, strokeWidth = 2.dp) }
         return
     }
     if (list.isEmpty()) {
@@ -184,30 +211,87 @@ fun GalleryScreen(handle: Long, dir: String, start: String) {
     }
     val pager = rememberPagerState(initialPage = list.indexOfFirst { it.name == start }.coerceAtLeast(0)) { list.size }
     var zoomed by remember { mutableStateOf(false) }
+    var rotation by remember { mutableFloatStateOf(0f) }
+    var playing by remember { mutableStateOf(false) }
+    var info by remember { mutableStateOf(false) }
+    var dims by remember { mutableStateOf(0 to 0) }
     val current = list[pager.currentPage.coerceIn(0, list.size - 1)]
     val export = rememberExport(handle, childPath(dir, current.name), current.name) { job = it }
-    Column(Modifier.fillMaxSize().background(VIEWER_BG)) {
-        Box(Modifier.background(Qs.base).padding(horizontal = 20.dp, vertical = 12.dp)) {
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val strip = androidx.compose.foundation.lazy.rememberLazyListState()
+    LaunchedEffect(pager.currentPage) {
+        rotation = 0f
+        dims = 0 to 0
+        runCatching { strip.animateScrollToItem((pager.currentPage - 2).coerceAtLeast(0)) }
+    }
+    // Slideshow: the next picture every 4 seconds, smoothly.
+    LaunchedEffect(playing) {
+        while (playing) {
+            delay(4000)
+            if (!zoomed) pager.animateScrollToPage((pager.currentPage + 1) % list.size)
+        }
+    }
+    Column(Modifier.fillMaxSize().background(GALLERY_BG)) {
+        Box(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
             TopBar(current.name, onBack = { AppState.pop() }) {
                 Text("${pager.currentPage + 1} / ${list.size}", style = T.mono)
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(6.dp))
+                IconBtn(R.drawable.ic_rotate, "تدوير") { rotation = (rotation + 90f) % 360f }
+                if (list.size > 1) IconBtn(if (playing) R.drawable.ic_pause else R.drawable.ic_play, if (playing) "إيقاف العرض" else "عرض شرائح", tint = if (playing) Qs.brass else Qs.ivory) { playing = !playing }
+                IconBtn(R.drawable.ic_info, "معلومات", tint = if (info) Qs.brass else Qs.ivory) { info = !info }
                 IconBtn(R.drawable.ic_export, "تصدير", onClick = export)
             }
         }
-        HorizontalPager(state = pager, modifier = Modifier.weight(1f).fillMaxWidth(), userScrollEnabled = !zoomed, key = { list[it].name }) { page ->
-            val e = list[page]
-            ZoomablePicture(handle, childPath(dir, e.name), e.size, e.name) { z -> if (page == pager.currentPage) zoomed = z }
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            HorizontalPager(state = pager, modifier = Modifier.fillMaxSize(), userScrollEnabled = !zoomed, beyondViewportPageCount = 1, key = { list[it].name }) { page ->
+                val e = list[page]
+                ZoomablePicture(
+                    handle, childPath(dir, e.name), e.size, e.name,
+                    rotation = if (page == pager.currentPage) rotation else 0f,
+                    onSize = { w, h -> if (page == pager.currentPage) dims = w to h },
+                ) { z -> if (page == pager.currentPage) zoomed = z }
+            }
+            if (info) {
+                Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(14.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(16.dp)).background(Color(0xEE07110E)).padding(16.dp)) {
+                    Text("معلومات الصورة", style = T.title)
+                    Spacer(Modifier.height(8.dp))
+                    Text("الاسم: ${current.name}", style = T.small, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text("الحجم: ${humanSize(current.size)}", style = T.small)
+                    if (dims.first > 0) Text("الأبعاد (المعروضة): ${dims.first} × ${dims.second}", style = T.small)
+                    val date = friendlyDate(current.mtime)
+                    if (date.isNotEmpty()) Text("آخر تعديل: $date", style = T.small)
+                    Text("المكان: $dir", style = T.small, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
         }
-        Row(Modifier.fillMaxWidth().background(Qs.base).padding(horizontal = 20.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(humanSize(current.size), style = T.mono)
-            val date = friendlyDate(current.mtime)
-            if (date.isNotEmpty()) Text(" – $date", style = T.small)
-            Spacer(Modifier.weight(1f))
-            Text("انقر مرتين للتكبير", style = T.small)
+        if (list.size > 1) {
+            androidx.compose.foundation.lazy.LazyRow(
+                state = strip,
+                modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp),
+            ) {
+                items(list.size, key = { list[it].name }) { i ->
+                    val cur = i == pager.currentPage
+                    Box(
+                        Modifier
+                            .size(width = 58.dp, height = 44.dp)
+                            .clip(androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
+                            .background(Color(0x14FFFFFF))
+                            .then(if (cur) Modifier.border(2.dp, Qs.brass, androidx.compose.foundation.shape.RoundedCornerShape(8.dp)) else Modifier)
+                            .graphicsLayer(alpha = if (cur) 1f else 0.55f)
+                            .clickable { scope.launch { pager.animateScrollToPage(i) } },
+                    ) { Thumb(handle, childPath(dir, list[i].name), list[i].size) }
+                }
+            }
+        } else {
+            Spacer(Modifier.height(12.dp))
         }
     }
     job?.let { j -> JobDialog(j, onClose = { job = null }) }
 }
+
+private val GALLERY_BG = Color(0xFF040807)
 
 // ------------------------------------------------------------------ video and audio
 

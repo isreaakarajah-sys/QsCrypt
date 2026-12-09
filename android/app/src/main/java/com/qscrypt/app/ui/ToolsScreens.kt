@@ -32,6 +32,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -337,10 +338,17 @@ fun MessageScreen() {
     var picking by remember { mutableStateOf(false) }
     var sign by remember { mutableStateOf(Identity.exists(context)) }
     var sealed by remember { mutableStateOf<String?>(null) }
+    // A long message is split over several codes (the engine compresses it first).
+    var parts by remember { mutableStateOf<List<String>>(emptyList()) }
+    var page by remember { mutableIntStateOf(0) }
+    var cycling by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     // Reading
     var scanned by rememberSaveable { mutableStateOf<String?>(null) }
+    // Codes of a message over several codes, read so far.
+    var collected by rememberSaveable { mutableStateOf("") }
+    var partsNote by remember { mutableStateOf<String?>(null) }
     var askPassword by rememberSaveable { mutableStateOf(false) }
     var readPassword by remember { mutableStateOf("") }
     var opened by remember { mutableStateOf<JSONObject?>(null) }
@@ -348,22 +356,34 @@ fun MessageScreen() {
     val canOpen = remember { canOpenAsRecipient(context) }
     val contacts = remember { com.qscrypt.app.friends() }
 
-    fun open(raw: String) {
+    fun open(raw0: String) {
         error = null
         opened = null
-        if (!raw.contains("QSMSG1:")) {
+        partsNote = null
+        if (!raw0.contains("QSMSG1:") && !raw0.contains("QSMP1:")) {
             error = "هذا ليس رمز رسالة QsCrypt."
             return
         }
+        // One code of several: kept with the others read before.
+        val raw = if (raw0.contains("QSMP1:")) (if (collected.contains("QSMP1:")) collected + "\n" + raw0 else raw0).also { collected = it } else raw0.also { collected = "" }
         scanned = raw
         busy = true
         scope.launch {
             // First as one of its recipients (our identity), then ask for a password.
             val r = withContext(Dispatchers.IO) {
-                if (canOpen) Call("msg.open").put("text", raw).asRecipient(context).context().run() else null
+                Call("msg.open").put("text", raw).let { if (canOpen) it.asRecipient(context) else it }.context().run()
             }
             busy = false
-            if (r != null && r.ok) opened = r.json else askPassword = true
+            when {
+                r.code == "parts_missing" -> {
+                    val missing = r.json.optJSONArray("missing")
+                    val next = missing?.optInt(0) ?: 0
+                    partsNote = "قُرئ ${r.json.optInt("count") - (missing?.length() ?: 0)} من ${r.json.optInt("count")} رموز. صوّر الرمز $next."
+                    scanning = true
+                }
+                r.ok -> { opened = r.json; collected = "" }
+                else -> askPassword = true
+            }
         }
     }
 
@@ -401,7 +421,23 @@ fun MessageScreen() {
             val sealedText = sealed
             if (sealedText != null) {
                 // A touch shows the code over the whole screen, at full brightness.
-                QrBox(sealedText, "رمز الرسالة", target = 1000)
+                val shown = parts.getOrNull(page) ?: sealedText
+                QrBox(shown, if (parts.size > 1) "الرمز ${page + 1} من ${parts.size}" else "رمز الرسالة", target = 1000)
+                if (parts.size > 1) {
+                    LaunchedEffect(cycling, parts) {
+                        while (cycling) {
+                            kotlinx.coroutines.delay(1400)
+                            page = (page + 1) % parts.size
+                        }
+                    }
+                    Gap(8.dp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SecondaryButton("السابق", modifier = Modifier.weight(1f)) { cycling = false; page = (page - 1 + parts.size) % parts.size }
+                        SecondaryButton(if (cycling) "إيقاف" else "عرض متتابع", modifier = Modifier.weight(1f)) { cycling = !cycling }
+                        SecondaryButton("التالي", modifier = Modifier.weight(1f)) { cycling = false; page = (page + 1) % parts.size }
+                    }
+                    Text("الرسالة من ${parts.size} رموز: يصوّرها الهاتف الآخر واحداً بعد الآخر، بأي ترتيب.", style = T.small)
+                }
                 Gap(10.dp)
                 Text(
                     (if (chosen.isNotEmpty()) "يقرؤها: ${chosen.joinToString("، ") { it.name }}" else "تُقرأ بكلمة المرور") + if (password.isNotEmpty() && chosen.isNotEmpty()) " أو بكلمة المرور" else "",
@@ -416,6 +452,8 @@ fun MessageScreen() {
                     }
                     SecondaryButton("رسالة جديدة", modifier = Modifier.weight(1f), icon = R.drawable.ic_edit) {
                         sealed = null
+                        parts = emptyList()
+                        cycling = false
                         text = ""
                     }
                 }
@@ -453,8 +491,13 @@ fun MessageScreen() {
                         }
                         busy = false
                         when {
-                            r.ok -> sealed = r.json.optString("text")
-                            r.code == "too_long" -> error = "الرسالة أطول من أن تتسع في رمز واحد: اختصرها نحو ${(r.json.optLong("over") / 2).coerceAtLeast(1)} حرفاً" + if (chosen.size > 1) "، أو أرسلها لعدد أقل من جهات الاتصال (كل مستلم يأخذ مساحة)." else "."
+                            r.ok -> {
+                                sealed = r.json.optString("text")
+                                val arr = r.json.optJSONArray("parts")
+                                parts = if (arr != null && arr.length() > 0) List(arr.length()) { arr.optString(it) } else listOf(r.json.optString("text"))
+                                page = 0
+                            }
+                            r.code == "too_long" -> error = "الرسالة أطول من 16 رمزاً: اختصرها نحو ${(r.json.optLong("over") / 2).coerceAtLeast(1)} حرفاً" + if (chosen.size > 1) "، أو أرسلها لعدد أقل من جهات الاتصال (كل مستلم يأخذ مساحة)." else "."
                             else -> error = r.error
                         }
                     }
@@ -465,7 +508,10 @@ fun MessageScreen() {
             if (o != null) {
                 QsCard(glow = true) {
                     Column {
-                        SelectionContainer { Text(o.optString("text"), style = T.body.copy(fontSize = 17.sp, lineHeight = 28.sp, color = Qs.ivory)) }
+                        // A message carrying a shared key (made on the PC): never shown as text.
+                        val body = o.optString("text")
+                        if (body.startsWith("QSKEY1:")) Text("رسالة تحمل مفتاحاً مشتركاً. احفظه من QsCrypt على الحاسوب، أو اطلب من المرسل رسالة عادية.", style = T.body.copy(color = Qs.ivory))
+                        else SelectionContainer { Text(body, style = T.body.copy(fontSize = 17.sp, lineHeight = 28.sp, color = Qs.ivory)) }
                     }
                 }
                 Gap(10.dp)
@@ -506,6 +552,10 @@ fun MessageScreen() {
                 }
             }
         }
+        partsNote?.let {
+            Gap(12.dp)
+            Note(it, icon = R.drawable.ic_eye)
+        }
         error?.let {
             Gap(12.dp)
             Note(it, icon = R.drawable.ic_alert, color = Qs.coral)
@@ -517,7 +567,7 @@ fun MessageScreen() {
         QrScanner(
             title = "صوّر رمز الرسالة",
             hint = "وجّه الكاميرا إلى رمز الرسالة على الهاتف الآخر.",
-            accept = { it.contains("QSMSG1:") },
+            accept = { it.contains("QSMSG1:") || it.contains("QSMP1:") },
             onResult = { t ->
                 scanning = false
                 open(t)

@@ -229,6 +229,7 @@ object Transfers {
                 if (!r.ok) return@work Reply(r.json.put("message", "«${d.name}»: " + r.json.optString("message")).toString())
                 taken += name
                 base += d.size.coerceAtLeast(0)
+                Jobs.importedTick++
                 spec.put("done", i + 1)
                 Jobs.save()
             }
@@ -288,6 +289,7 @@ object Transfers {
                 if (!r.ok) return Reply(r.json.put("message", "«${n.name}»: " + r.json.optString("message")).toString())
                 base += n.size
                 files++
+                Jobs.importedTick++
                 return null
             }
             add(root, dir)?.let { return@work it }
