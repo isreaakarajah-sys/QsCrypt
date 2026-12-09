@@ -356,7 +356,7 @@ export const Stego = {
         busy.value = '';
       }
     }
-    return { mode, secret, cover, capacity, pw, confirm, busy, err, pickSecret, pickCover, fitsPixels, hide, reveal, C };
+    return { HIDE_HELP, mode, secret, cover, capacity, pw, confirm, busy, err, pickSecret, pickCover, fitsPixels, hide, reveal, C };
   },
   template: `<div class="scroll">
     <div class="head"><button class="back" @click="C.back()"><i class="ic i-back"></i></button><div class="grow"><h1 style="font-size:19px">إخفاء داخل صورة</h1></div>
@@ -377,6 +377,7 @@ export const Stego = {
       </div>
       <div>
         <div v-if="cover && cover.url" class="card" style="padding:8px;text-align:center"><img :src="cover.url" style="max-width:100%;max-height:210px;border-radius:10px"><div class="t-small" style="margin-top:6px">{{ cover.w }}×{{ cover.h }}<template v-if="mode === 'hide' && capacity"> · سعة البكسلات {{ C.size(capacity) }}</template></div></div>
+        <button class="btn ghost sm" style="color:var(--brass);padding:0 4px;margin-top:8px" @click="C.inform('الخياران', HIDE_HELP)">ما الفرق بين الإخفاء الشديد والحاوية؟</button>
         <div class="note" style="margin-top:10px"><i class="ic i-info"></i><span>{{ mode === 'hide' ? 'طريقتان: إلحاق الملف بنهاية الصورة (لأي حجم)، أو توزيعه على بكسلات صورة PNG (للملفات الصغيرة، وأصعب في الكشف).' : 'يبحث في نهاية الصورة وفي بكسلاتها عن ملف مخفي بكلمة المرور هذه.' }}</span></div>
       </div>
     </div>
@@ -395,6 +396,19 @@ export const Stego = {
 
 /** A message that carries a new shared key ("QSKEY1:" + base64), signed by its sender. */
 const KEY_PREFIX = 'QSKEY1:';
+/** Pixel key for messages in pictures: the message is sealed already, this only spreads it. */
+const MSG_PIXELS = 'QsCrypt message in a picture v1';
+const IMAGE_EXT = ['png', 'jpg', 'jpeg', 'bmp', 'webp'];
+export const HIDE_HELP = 'إخفاء شديد (في البكسلات): لا يتغير حجم الصورة تقريباً ولا يظهر عليها شيء، لكنه يتسع لرسالة أو ملف صغير فقط، وتُحفظ الصورة PNG.\n\nحاوية (إلحاق بالصورة): تتسع لأي ملف أو حاوية، والصورة تُفتح عادية، لكن حجمها يكبر بقدر ما فيها فيكون الإخفاء أقل.\n\nوفي PDF تُلحق الرسالة بنهايته فيزيد حجمه بضعة كيلوبايت فقط.\n\nلا يفكها إلا QsCrypt، وبكلمة المرور أو المفتاح الصحيح.';
+
+/** The two ways to hide, explained before choosing (a message, or a whole file / container). */
+export async function explainHiding() {
+  return C.dialog({
+    title: 'إخفاء في صورة أو PDF', icon: 'image', vertical: true,
+    text: HIDE_HELP,
+    buttons: [{ label: 'إخفاء شديد لهذه الرسالة', value: 'message', kind: 'primary', icon: 'message' }, { label: 'إخفاء ملف أو حاوية في صورة…', value: 'file', kind: 'secondary', icon: 'image' }, { label: 'إلغاء', value: null, kind: 'ghost' }],
+  });
+}
 
 export const Messages = {
   setup() {
@@ -553,6 +567,61 @@ export const Messages = {
       const r = await fetch(C.qsUrl('write'), { method: 'POST', headers: { 'x-path': encodeURIComponent(p), 'x-mode': 'trunc' }, body: png });
       if (r.ok && out.value.parts.length === 1) C.toast('حُفظت الصورة', 'ok');
     }
+    // Hiding the sealed codes: in a picture's pixels (PNG), or at the end of a PDF.
+    const hideIn = async () => {
+      const how = await explainHiding();
+      if (how === 'file') { C.go('Stego', { title: 'إخفاء في صورة' }); return; }
+      if (how !== 'message') return;
+      const g = await C.pickFiles({ multiple: false, title: 'اختر صورة أو ملف PDF', filters: [{ name: 'صور وPDF', extensions: [...IMAGE_EXT, 'pdf'] }] });
+      if (!g.length) return;
+      const src = g[0], codes = out.value.parts.join('\n'), name = C.baseName(src).replace(/\.[^.]+$/, '');
+      busy.value = true; err.value = '';
+      try {
+        if (C.ext(src) === 'pdf') {
+          const dest = await C.saveAs({ defaultPath: name + ' - مع رسالة.pdf', title: 'حفظ PDF وفيه الرسالة', filters: [{ name: 'PDF', extensions: ['pdf'] }] });
+          if (!dest) return;
+          if (dest.toLowerCase() === src.toLowerCase()) { err.value = 'اختر اسماً غير اسم الملف الأصلي.'; return; }
+          const r = await new C.Call('msg.hidePdf').file('cover', src, 'r').file('out', dest, 'trunc').put('text', codes).run();
+          if (!r.ok) { err.value = r.code === 'invalid_argument' ? 'الملف ليس PDF سليماً.' : r.error; return; }
+          C.inform('تم', `أُخفيت الرسالة في «${C.baseName(dest)}» (زاد حجمه ${C.size(r.json.added)}). يُفتح كأي PDF، ولا يقرأ الرسالة إلا QsCrypt من «قراءة رسالة ← من صورة أو PDF».`);
+          return;
+        }
+        const dest = await C.saveAs({ defaultPath: name + '.png', title: 'حفظ الصورة وفيها الرسالة', filters: [{ name: 'PNG', extensions: ['png'] }] });
+        if (!dest) return;
+        const payload = C.utf8(codes);
+        const { canvas, g: ctx, data } = await decodePixels(src);
+        for (let i = 3; i < data.data.length; i += 4) data.data[i] = 255;
+        const body = new Uint8Array(4 + data.data.length + payload.length);
+        new DataView(body.buffer).setUint32(0, data.data.length, true);
+        body.set(data.data, 4); body.set(payload, 4 + data.data.length);
+        const resp = await fetch(C.qsUrl('stego-hide'), { method: 'POST', headers: { 'x-password': MSG_PIXELS }, body });
+        if (!resp.ok) { const j = C.parseJson(await resp.text()); err.value = j.code === 'no_space' ? 'الصورة صغيرة على هذه الرسالة. اختر صورة أكبر.' : C.errorText(j.code, j.message); return; }
+        ctx.putImageData(new ImageData(new Uint8ClampedArray(await resp.arrayBuffer()), canvas.width, canvas.height), 0, 0);
+        const png = await new Promise((r) => canvas.toBlob(r, 'image/png'));
+        const w = await fetch(C.qsUrl('write'), { method: 'POST', headers: { 'x-path': encodeURIComponent(dest), 'x-mode': 'trunc' }, body: png });
+        if (!w.ok) { err.value = 'تعذّر حفظ الصورة'; return; }
+        C.inform('تم', 'أُخفيت الرسالة في بكسلات الصورة (PNG). أرسلها كملف لا كصورة، لأن تطبيقات المراسلة تعيد ضغط الصور فتمحو ما فيها.');
+      } catch (e) { err.value = C.hostError(e); } finally { busy.value = false; }
+    };
+    const readHidden = async () => {
+      const g = await C.pickFiles({ multiple: false, title: 'صورة أو PDF فيه رسالة', filters: [{ name: 'صور وPDF', extensions: [...IMAGE_EXT, 'pdf'] }] });
+      if (!g.length) return;
+      busy.value = true; err.value = '';
+      let found = '';
+      try {
+        if (C.ext(g[0]) === 'pdf') {
+          const r = await new C.Call('msg.findPdf').file('in', g[0], 'r').run();
+          if (r.ok) found = r.json.text;
+        } else {
+          const { data } = await decodePixels(g[0]);
+          const resp = await fetch(C.qsUrl('stego-reveal'), { method: 'POST', headers: { 'x-password': MSG_PIXELS }, body: data.data });
+          if (resp.ok) found = new TextDecoder().decode(await resp.arrayBuffer());
+        }
+      } catch (e) { err.value = C.hostError(e); return; } finally { busy.value = false; }
+      if (!found || !/QSM/.test(found)) { err.value = 'لا توجد رسالة QsCrypt مخفية في هذا الملف.'; return; }
+      input.value = found;
+      openMsg();
+    };
     const pickTo = (c) => { const i = to.value.indexOf(c); if (i >= 0) to.value.splice(i, 1); else to.value.push(c); };
     const scan = () => C.go('Camera', {
       scan: true, title: 'تصوير رسالة',
@@ -564,7 +633,7 @@ export const Messages = {
         return '';
       },
     });
-    return { S, mode, text, pw, to, sign, keepCopy, out, page, cycling, cycle, input, opened, err, busy, missing, withKey, noKey, seal, makeKeys, readImage, openMsg, saveQr, pickTo, scan, C };
+    return { S, mode, text, pw, to, sign, keepCopy, out, page, cycling, cycle, input, opened, err, busy, missing, withKey, noKey, seal, makeKeys, readImage, openMsg, saveQr, pickTo, scan, hideIn, readHidden, C };
   },
   template: `<div class="scroll">
     <div class="head"><button class="back" @click="C.back()"><i class="ic i-back"></i></button><div class="grow"><h1 style="font-size:19px">رسائل QR</h1></div>
@@ -586,7 +655,7 @@ export const Messages = {
       <div v-else>
         <label class="lbl" style="margin-top:0">الرسالة (تبدأ بـ QSM)</label>
         <textarea v-model="input" class="area ltr" rows="5" placeholder="الصق نص الرسالة (أو كل رموزها) أو اقرأها من صور"></textarea>
-        <div style="display:flex;gap:8px;margin-top:8px"><button class="btn secondary sm" @click="readImage"><i class="ic i-image"></i>من صور…</button><button class="btn secondary sm" @click="scan"><i class="ic i-camera"></i>بالكاميرا</button></div>
+        <div style="display:flex;gap:8px;margin-top:8px"><button class="btn secondary sm" @click="readImage"><i class="ic i-image"></i>من صور…</button><button class="btn secondary sm" @click="scan"><i class="ic i-camera"></i>بالكاميرا</button><button class="btn secondary sm" @click="readHidden"><i class="ic i-hide"></i>من صورة أو PDF مخفية…</button></div>
         <label class="lbl">كلمة المرور (اتركها فارغة إن كانت لهويتك)</label>
         <qs-field v-model="pw" icon="key" password @enter="openMsg"></qs-field>
       </div>
@@ -603,7 +672,7 @@ export const Messages = {
             <button class="btn ghost sm" :class="{on: cycling}" @click="cycle()"><i class="ic" :class="cycling ? 'i-pause' : 'i-play'"></i>{{ cycling ? 'إيقاف' : 'عرض متتابع' }}</button>
           </div>
           <div class="t-small muted" style="margin-top:6px">{{ out.bytes }} بايت<template v-if="out.plain"> · النص {{ out.plain }} بايت</template></div>
-          <div style="display:flex;gap:8px;justify-content:center;margin-top:10px"><button class="btn secondary sm" @click="saveQr"><i class="ic i-download"></i>{{ out.parts.length > 1 ? 'حفظ الصور' : 'حفظ الصورة' }}</button><button class="btn secondary sm" @click="C.copyText(out.parts.join('\\n'))"><i class="ic i-copy"></i>نسخ النص</button></div>
+          <div style="display:flex;gap:8px;justify-content:center;margin-top:10px"><button class="btn secondary sm" @click="saveQr"><i class="ic i-download"></i>{{ out.parts.length > 1 ? 'حفظ الصور' : 'حفظ الصورة' }}</button><button class="btn secondary sm" @click="C.copyText(out.parts.join('\\n'))"><i class="ic i-copy"></i>نسخ النص</button><button class="btn secondary sm" :disabled="busy" @click="hideIn"><i class="ic i-image"></i>أخفِها في صورة أو PDF…</button></div>
         </div>
         <div v-if="opened" class="card"><div class="t-label">{{ opened.info ? 'تم' : 'الرسالة' }}</div><div class="t-body" style="white-space:pre-wrap;user-select:text;margin-top:6px" dir="auto">{{ opened.text }}</div>
           <div v-if="opened.sig && !opened.info" class="t-small" style="margin-top:8px">التوقيع: {{ opened.sig }}</div>

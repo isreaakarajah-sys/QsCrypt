@@ -127,6 +127,8 @@ pub fn call(method: &str, c: &Call, progress: &mut dyn FnMut(u64, u64) -> bool) 
         "disguise.probe" => disguise_probe(c),
         "msg.seal" => msg_seal(c),
         "msg.open" => msg_open(c),
+        "msg.hidePdf" => msg_hide_pdf(c),
+        "msg.findPdf" => msg_find_pdf(c),
         "link.offer" => link_offer(c),
         "link.answer" => link_answer(c),
         "link.accept" => link_accept(c),
@@ -1126,6 +1128,73 @@ fn msg_open(c: &Call) -> Result<String> {
     Ok(json)
 }
 
+// ------------------------------------------------------------ a message inside a PDF
+
+/// Each code of the message is one PDF comment line after the end of the
+/// file, then the file's own `startxref` and `%%EOF` again, so readers that
+/// look for the trailer at the very end still open the PDF as before. The
+/// codes are sealed already: only QsCrypt (and the right key) opens them.
+const PDF_LINE: &str = "%QSM1 ";
+const PDF_TAIL: u64 = 256 << 10;
+
+fn msg_hide_pdf(c: &Call) -> Result<String> {
+    let text = c.args.get("text").str_or("");
+    let codes: Vec<&str> = text.lines().map(str::trim).filter(|l| l.starts_with(MESSAGE_PREFIX) || l.starts_with(MULTI_PREFIX)).collect();
+    if codes.is_empty() || codes.iter().any(|l| !l.chars().all(|ch| matches!(ch, '0'..='9' | 'A'..='Z' | ' ' | '$' | '%' | '*' | '+' | '-' | '.' | '/' | ':'))) {
+        return Err(Error::invalid("not a QsCrypt message"));
+    }
+    let mut input = api2::reader(c, "cover")?;
+    let len = input.get_ref().metadata().map(|m| m.len()).unwrap_or(0);
+    // The last startxref of the original, to repeat it at the new end.
+    let tail_at = len.saturating_sub(4096);
+    let mut tail = Vec::new();
+    {
+        use std::io::{Seek, SeekFrom};
+        let f = input.get_mut();
+        let mut head = [0u8; 5];
+        f.seek(SeekFrom::Start(0))?;
+        f.read_exact(&mut head).map_err(|_| Error::invalid("not a PDF"))?;
+        if &head != b"%PDF-" {
+            return Err(Error::invalid("not a PDF"));
+        }
+        f.seek(SeekFrom::Start(tail_at))?;
+        f.take(4096).read_to_end(&mut tail)?;
+        f.seek(SeekFrom::Start(0))?;
+    }
+    let t = String::from_utf8_lossy(&tail);
+    let xref = t.rfind("startxref").and_then(|i| t[i + 9..].split_whitespace().next()).and_then(|v| v.parse::<u64>().ok()).ok_or_else(|| Error::invalid("not a complete PDF"))?;
+    let out_fd = c.fd("out").ok_or_else(|| Error::invalid("missing output"))?;
+    let out_file = file_from_fd(out_fd)?;
+    let _ = out_file.set_len(0);
+    let mut out = BufWriter::with_capacity(1 << 20, out_file);
+    std::io::copy(&mut input, &mut out)?;
+    let mut add = String::from("\n");
+    for code in &codes {
+        add.push_str(PDF_LINE);
+        add.push_str(code);
+        add.push('\n');
+    }
+    add.push_str(&format!("startxref\n{xref}\n%%EOF\n"));
+    out.write_all(add.as_bytes())?;
+    out.flush()?;
+    let _ = out.get_ref().sync_all();
+    Ok(Obj::new().bool("ok", true).uint("added", add.len() as u64).end())
+}
+
+/// The codes hidden in a PDF by [msg_hide_pdf] (empty text when there are none).
+fn msg_find_pdf(c: &Call) -> Result<String> {
+    use std::io::{Seek, SeekFrom};
+    let mut input = api2::reader(c, "in")?;
+    let len = input.get_ref().metadata().map(|m| m.len()).unwrap_or(0);
+    let f = input.get_mut();
+    f.seek(SeekFrom::Start(len.saturating_sub(PDF_TAIL)))?;
+    let mut tail = Vec::new();
+    f.take(PDF_TAIL).read_to_end(&mut tail)?;
+    let t = String::from_utf8_lossy(&tail);
+    let codes: Vec<&str> = t.lines().filter_map(|l| l.strip_prefix(PDF_LINE)).map(str::trim).collect();
+    Ok(Obj::new().bool("ok", true).str("text", &codes.join("\n")).uint("count", codes.len() as u64).end())
+}
+
 // ------------------------------------------------------------ adding a friend with a short code
 
 /// The QR code a device without a camera shows (see qscrypt_core::pair):
@@ -1581,6 +1650,34 @@ mod tests {
         let huge: Vec<u8> = (0..60000).map(|_| b"abcdefghijklmnopqrstuvwxyz0123456789"[(rnd() % 36) as usize]).collect();
         let r = api2::call("msg.seal", "{\"text\":0,\"password\":1}", &[Secret::from_slice(&huge), pw], &[], &mut |_, _| true);
         assert!(r.contains("too_long"), "{}", &r[..r.len().min(200)]);
+    }
+
+    #[test]
+    fn a_message_inside_a_pdf() {
+        let pdf = b"%PDF-1.4\n1 0 obj<<>>endobj\nxref\n0 1\n0000000000 65535 f \ntrailer<<>>\nstartxref\n17\n%%EOF\n".to_vec();
+        let (pin, pout) = (tmp("c.pdf"), tmp("o.pdf"));
+        std::fs::write(&pin, &pdf).unwrap();
+        let pw = Secret::from_slice(b"pw");
+        let r = api2::call("msg.seal", "{\"text\":0,\"password\":1}", &[Secret::from_slice("رسالة في PDF".as_bytes()), pw.clone()], &[], &mut |_, _| true);
+        let code = field(&r, "text").to_string();
+        let fin = File::open(&pin).unwrap();
+        let fout = File::options().read(true).write(true).create(true).truncate(true).open(&pout).unwrap();
+        let r = api2::call("msg.hidePdf", &format!("{{\"cover\":0,\"out\":1,\"text\":{}}}", escape(&code)), &[], &[fin.as_raw_fd(), fout.as_raw_fd()], &mut |_, _| true);
+        assert!(r.contains("\"ok\":true"), "{r}");
+        let got = std::fs::read(&pout).unwrap();
+        assert!(got.starts_with(&pdf) && got.ends_with(b"startxref\n17\n%%EOF\n"));
+        let fin = File::open(&pout).unwrap();
+        let r = api2::call("msg.findPdf", "{\"in\":0}", &[], &[fin.as_raw_fd()], &mut |_, _| true);
+        assert_eq!(field(&r, "count"), "1", "{r}");
+        let found = field(&r, "text").to_string();
+        let r = api2::call("msg.open", &format!("{{\"text\":{},\"password\":0}}", escape(&found)), &[pw], &[], &mut |_, _| true);
+        assert!(r.contains("رسالة في PDF"), "{r}");
+        // Not a PDF: refused.
+        let fin = File::open(&pout).unwrap();
+        let r = api2::call("msg.hidePdf", "{\"cover\":0,\"out\":0,\"text\":\"hello\"}", &[], &[fin.as_raw_fd()], &mut |_, _| true);
+        assert!(r.contains("\"ok\":false"), "{r}");
+        let _ = std::fs::remove_file(pin);
+        let _ = std::fs::remove_file(pout);
     }
 
     #[test]
