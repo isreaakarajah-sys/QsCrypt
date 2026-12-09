@@ -7,6 +7,7 @@ import { S, invoke } from '../core.js';
 import { strength } from '../ui.js';
 import { newProtection, policyOf, recipientCards, showRecoveryKey, ProtectionEditor, summary, myPublic, addPaired, addSharedKeys } from './protect.js';
 import { addSession } from './unlock.js';
+import { ALGO, AlgoCard, marked } from './algoinfo.js';
 
 const MIB = 1024 * 1024;
 const MIN_HIDDEN = MIB + 131072;
@@ -18,7 +19,7 @@ const EXT = { VeraCrypt: 'hc', TrueCrypt: 'tc', QsCrypt: 'qsv', BitLocker: 'vhd'
 const METHODS = [{ value: 'xts128', label: 'XTS-AES 128' }, { value: 'xts256', label: 'XTS-AES 256' }, { value: 'cbc128', label: 'AES-CBC 128' }, { value: 'cbc256', label: 'AES-CBC 256' }];
 
 export const NewVolume = {
-  components: { ProtectionEditor },
+  components: { ProtectionEditor, AlgoCard },
   props: { usb: Object, format0: String },
   setup(props) {
     const step = ref(props.usb ? 2 : 1);
@@ -155,7 +156,7 @@ export const NewVolume = {
     const s1 = computed(() => strength(f.pw));
     const sizeText = computed(() => C.size(bytes.value));
     const fillText = computed(() => (f.hidden || f.fill === 0 ? 'يُكتب القرص كاملاً مشفّراً، وقد يستغرق ذلك دقائق للأحجام الكبيرة.' : f.fill === 1 ? 'تهيئة سريعة الآن، ثم تُملأ المساحة الفارغة ببيانات مشفّرة في الخلفية.' : 'تهيئة سريعة فقط: المساحة الفارغة لا تُملأ (أسرع، وأقل إخفاءً لكمية البيانات).'));
-    return { props, step, target, format, vc, qs, bl, f, prot, maxHidden, busy, err, bytes, fsChoice, problems, create, cancel, next, choose, s1, sizeText, fillText, EAS, VC_PRFS, TC_PRFS, SIZES, METHODS, MIB, summary, C, S };
+    return { ALGO, marked, props, step, target, format, vc, qs, bl, f, prot, maxHidden, busy, err, bytes, fsChoice, problems, create, cancel, next, choose, s1, sizeText, fillText, EAS, VC_PRFS, TC_PRFS, SIZES, METHODS, MIB, summary, C, S };
   },
   template: `<div class="scroll" style="padding-top:12px">
     <div class="head">
@@ -203,15 +204,20 @@ export const NewVolume = {
       <div>
         <template v-if="vc">
           <div class="grid2">
-            <div><label class="lbl">الخوارزمية</label><qs-select v-model="f.ea" :options="EAS"></qs-select></div>
-            <div><label class="lbl">PRF</label><qs-select v-model="f.prf" :options="format === 'TrueCrypt' ? TC_PRFS : VC_PRFS"></qs-select></div>
+            <div><label class="lbl">الخوارزمية</label><qs-select v-model="f.ea" :options="marked(EAS, ALGO.ea)"></qs-select></div>
+            <div><label class="lbl">PRF</label><qs-select v-model="f.prf" :options="marked(format === 'TrueCrypt' ? TC_PRFS : VC_PRFS, ALGO.prf)"></qs-select></div>
+          </div>
+          <div class="grid2">
+            <algo-card :info="ALGO.ea[f.ea]" kind="خوارزمية التشفير"></algo-card>
+            <algo-card :info="ALGO.prf[f.prf]" kind="اشتقاق المفتاح (PRF)"></algo-card>
           </div>
           <div class="grid2">
             <div><label class="lbl">PIM (اختياري)</label><qs-field v-model="f.pim" mono placeholder="القيمة الافتراضية"></qs-field></div>
             <div><label class="lbl">ملفات المفاتيح</label><keyfiles v-model="f.keyfiles"></keyfiles></div>
           </div>
         </template>
-        <template v-if="bl"><label class="lbl">طريقة التشفير</label><qs-select v-model="f.method" :options="METHODS"></qs-select>
+        <template v-if="bl"><label class="lbl">طريقة التشفير</label><qs-select v-model="f.method" :options="marked(METHODS, ALGO.method)"></qs-select>
+          <algo-card :info="ALGO.method[f.method]" kind="طريقة BitLocker" style="margin-top:10px"></algo-card>
           <div class="note" style="margin-top:12px"><i class="ic i-info"></i><span>يُعرض مفتاح استرداد من 48 رقماً بعد الإنشاء. ملف VHD يُفتح في ويندوز بالنقر المزدوج.</span></div></template>
         <div class="rows" style="margin-top:14px">
           <set-row v-if="vc" icon="hide" title="مجلد مخفي" sub="حاوية ثانية داخلها بكلمة مرور مختلفة" v-model="f.hidden"></set-row>
@@ -226,7 +232,7 @@ export const NewVolume = {
           <qs-field v-model="f.hconfirm" password placeholder="أعد كتابتها" style="margin-top:8px"></qs-field>
           <div class="grid2"><div><label class="lbl">PIM المخفي</label><qs-field v-model="f.hpim" mono></qs-field></div><div><label class="lbl">مفاتيحه</label><keyfiles v-model="f.hkeyfiles"></keyfiles></div></div>
         </div>
-        <template v-if="qs"><div class="t-label" style="margin:14px 0 8px">الحماية</div><protection-editor :p="prot"></protection-editor></template>
+        <template v-if="qs"><algo-card :info="ALGO.qscrypt" kind="التشفير"></algo-card><div class="t-label" style="margin:14px 0 8px">الحماية</div><protection-editor :p="prot"></protection-editor></template>
       </div>
     </div>
     <div v-if="err" class="note coral" style="margin-top:14px"><i class="ic i-alert"></i><span>{{ err }}</span></div>

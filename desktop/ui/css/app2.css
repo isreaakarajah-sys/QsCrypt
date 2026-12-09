@@ -271,3 +271,13 @@ html:not(.fonts) .splash .verse .txt { font-size: 28px; }
 .ua-half.l { clip-path: inset(0 50% 0 0); }
 .ua-half.r { clip-path: inset(0 0 0 50%); }
 .ua-mark { position: absolute; top: -14px; left: 50%; width: 3px; height: 10px; margin-left: -1.5px; border-radius: 2px; background: var(--brass-hi); box-shadow: 0 0 8px var(--brass); }
+
+/* --------------------------------------------------------------- algorithm cards */
+.algocard { margin-top: 10px; padding: 11px 13px; border: 1px solid var(--line); border-radius: var(--r-ctl); background: var(--surface2); }
+.ac-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ac-head .tag { margin-inline-start: auto; }
+.ac-meters { display: flex; align-items: center; gap: 3px; margin-top: 7px; font-size: 12px; color: var(--muted); }
+.ac-meters span { margin-inline-end: 4px; }
+.ac-meters i { width: 14px; height: 5px; border-radius: 3px; background: #ffffff18; }
+.ac-meters i.on { background: var(--mint); }
+.ac-meters i.on.sp { background: var(--brass); }
