@@ -4,7 +4,7 @@
 import { createApp, computed, onMounted, ref, watch } from './vendor/vue.esm-browser.prod.js';
 import * as C from './core.js';
 import { S, invoke, on, appWindow, webview } from './core.js';
-import { QsSwitch, SetRow, QsField, QsChips, QsSelect, QsProgress, QsMenu, PinPad, PatternPad, QsStrength, Keyfiles } from './ui.js';
+import { QsSwitch, SetRow, QsField, QsChips, QsSelect, QsProgress, QsMenu, PinPad, PatternPad, QsStrength, Keyfiles, PasswordEntry } from './ui.js';
 import { Splash, Activation, LockSetup, LockScreen, loadFonts } from './screens/boot.js';
 import { Home, openPaths } from './screens/home.js';
 import { Unlock } from './screens/unlock.js';
@@ -214,7 +214,7 @@ async function boot() {
   if (S.info.fonts) await loadFonts();
 
   const app = createApp(Root);
-  for (const [k, v] of Object.entries({ QsSwitch, SetRow, QsField, QsChips, QsSelect, QsProgress, PinPad, PatternPad, QsStrength, Keyfiles, QrImg })) app.component(k, v);
+  for (const [k, v] of Object.entries({ QsSwitch, SetRow, QsField, QsChips, QsSelect, QsProgress, PinPad, PatternPad, QsStrength, Keyfiles, QrImg, PasswordEntry })) app.component(k, v);
   app.config.errorHandler = (err) => { console.error(err); C.fail('خطأ في الواجهة: ' + (err && err.message ? err.message : err)); };
   app.mount('#app');
   if (window.__PREVIEW_FONTS !== undefined) window.__qs = { S, C };

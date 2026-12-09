@@ -153,6 +153,8 @@ export const Activation = {
 // ------------------------------------------------------------------ the first lock code
 
 const PIN_LENGTH = 6;
+/** Shortest app password. */
+const PW_MIN = 6;
 const PATTERN_MIN = 4;
 export const DURESS_INFO = 'إذا أُجبرت على فتح التطبيق، أدخل رمز الطوارئ بدل رمزك: يفتح QsCrypt فارغاً كأنه مثبّت للتو، بلا خزنات ولا جهات اتصال ولا سجلات. بياناتك الحقيقية تبقى كما هي ولا يظهر منها شيء، وتعود إليها عند الفتح برمزك الحقيقي.';
 
@@ -160,15 +162,17 @@ export const DURESS_INFO = 'إذا أُجبرت على فتح التطبيق، �
 export const LockSetup = {
   props: { duress: Boolean, done: Function, cancel: Function },
   setup(props) {
-    const kind = ref(props.duress ? (S.global.secretKind === 'pattern' ? 'pattern' : 'pin') : 'pin');
+    // Windows: a password of letters, digits and symbols (no number pad), or a pattern.
+    const kind = ref(props.duress ? (S.global.secretKind === 'pattern' ? 'pattern' : 'password') : 'password');
+    const pw = ref('');
     const first = ref(null);
     const pin = ref('');
     const err = ref('');
     const busy = ref(false);
-    const reset = () => { first.value = null; pin.value = ''; };
+    const reset = () => { first.value = null; pin.value = ''; pw.value = ''; };
     const finish = async (code) => {
-      if (first.value === null) { first.value = code; pin.value = ''; err.value = ''; return; }
-      if (code !== first.value) { err.value = kind.value === 'pin' ? 'الرمزان غير متطابقين. أعد المحاولة.' : 'النمطان غير متطابقين. أعد المحاولة.'; reset(); return; }
+      if (first.value === null) { first.value = code; pin.value = ''; pw.value = ''; err.value = ''; return; }
+      if (code !== first.value) { err.value = kind.value === 'pattern' ? 'النمطان غير متطابقين. أعد المحاولة.' : 'كلمتا المرور غير متطابقتين. أعد المحاولة.'; reset(); return; }
       busy.value = true;
       try {
         if (props.duress) {
@@ -188,6 +192,14 @@ export const LockSetup = {
       pin.value += d;
       if (pin.value.length === PIN_LENGTH) setTimeout(() => finish(pin.value), 120);
     };
+    const typed = () => {
+      if (busy.value) return;
+      const v = pw.value;
+      if (first.value === null && v.length < PW_MIN) { err.value = `${PW_MIN} أحرف على الأقل`; return; }
+      if (first.value === null && /^\s|\s$/.test(v)) { err.value = 'بلا مسافة في البداية أو النهاية'; return; }
+      err.value = '';
+      finish(v);
+    };
     const drawn = (s) => {
       if (s.length < PATTERN_MIN) { err.value = `صِل ${PATTERN_MIN} نقاط على الأقل`; return; }
       finish(s);
@@ -198,17 +210,18 @@ export const LockSetup = {
       C.saveGlobal();
       enterApp('main');
     };
+    const isPw = computed(() => kind.value !== 'pattern');
     const title = computed(() => {
-      if (first.value === null) return props.duress ? (kind.value === 'pin' ? 'رمز الطوارئ' : 'نمط الطوارئ') : kind.value === 'pin' ? 'رمز QsCrypt' : 'نمط QsCrypt';
-      return kind.value === 'pin' ? 'تأكيد الرمز' : 'تأكيد النمط';
+      if (first.value === null) return props.duress ? (isPw.value ? 'كلمة مرور الطوارئ' : 'نمط الطوارئ') : isPw.value ? 'كلمة مرور QsCrypt' : 'نمط QsCrypt';
+      return isPw.value ? 'تأكيد كلمة المرور' : 'تأكيد النمط';
     });
     const sub = computed(() => {
-      if (first.value !== null) return kind.value === 'pin' ? 'أدخل الرمز نفسه مرة أخرى' : 'ارسم النمط نفسه مرة أخرى';
-      if (props.duress) return kind.value === 'pin' ? `رمز ثانٍ من ${PIN_LENGTH} أرقام يفتح التطبيق فارغاً` : 'نمط ثانٍ يفتح التطبيق فارغاً، مختلف عن نمطك';
-      return kind.value === 'pin' ? `اختر رمزاً من ${PIN_LENGTH} أرقام لقفل التطبيق` : `صِل ${PATTERN_MIN} نقاط على الأقل دون رفع الفأرة`;
+      if (first.value !== null) return isPw.value ? 'اكتب كلمة المرور نفسها مرة أخرى' : 'ارسم النمط نفسه مرة أخرى';
+      if (props.duress) return isPw.value ? 'كلمة مرور ثانية تفتح التطبيق فارغاً، مختلفة عن كلمتك' : 'نمط ثانٍ يفتح التطبيق فارغاً، مختلف عن نمطك';
+      return isPw.value ? `حروف وأرقام ورموز، ${PW_MIN} أحرف على الأقل` : `صِل ${PATTERN_MIN} نقاط على الأقل دون رفع الفأرة`;
     });
     const info = () => C.inform(props.duress ? 'رمز الطوارئ' : 'قفل التطبيق', props.duress ? DURESS_INFO : 'الرمز يمنع أي شخص يجلس على حاسوبك من رؤية قائمة خزناتك أو فتح ما هو مفتوح منها. هو لا يغني عن كلمة مرور كل حاوية، ولا يُخزَّن إلا كبصمة مشتقّة منه.');
-    return { kind, first, pin, err, busy, digit, drawn, none, title, sub, info, PIN_LENGTH, reset, props };
+    return { kind, first, pin, pw, err, busy, digit, typed, drawn, none, title, sub, info, PIN_LENGTH, reset, props, isPw };
   },
   template: `<div class="lock2" style="flex:1">
     <div class="side">
@@ -217,9 +230,9 @@ export const LockSetup = {
       <div class="t-body muted" style="margin-top:6px">{{ sub }}</div>
       <div v-if="first === null && !props.duress" style="margin-top:18px">
         <label class="lbl">طريقة القفل</label>
-        <qs-chips v-model="kind" :options="[{value:'pin',label:'رمز من 6 أرقام'},{value:'pattern',label:'نمط'}]" @update:model-value="reset()"></qs-chips>
+        <qs-chips v-model="kind" :options="[{value:'password',label:'كلمة مرور'},{value:'pattern',label:'نمط'}]" @update:model-value="reset()"></qs-chips>
       </div>
-      <div class="note" style="margin-top:18px"><i class="ic i-info"></i><span>{{ props.duress ? 'يفتح التطبيق فارغاً. استخدمه إذا أُجبرت على الفتح.' : 'الرمز يقفل التطبيق فقط؛ لكل حاوية كلمة مرورها.' }}</span></div>
+      <div class="note" style="margin-top:18px"><i class="ic i-info"></i><span>{{ props.duress ? 'يفتح التطبيق فارغاً. استخدمه إذا أُجبرت على الفتح.' : 'تقفل التطبيق فقط؛ لكل حاوية كلمة مرورها.' }}</span></div>
       <div style="display:flex;gap:6px;margin-top:12px">
         <button class="btn ghost" style="padding:0 4px;color:var(--brass)" @click="info">{{ props.duress ? 'ما هو رمز الطوارئ؟' : 'لماذا الرمز السري؟' }}</button>
         <span style="flex:1"></span>
@@ -228,12 +241,11 @@ export const LockSetup = {
       </div>
     </div>
     <div class="pane">
-      <template v-if="kind === 'pin'">
-        <div class="t-label">{{ first === null ? 'الرمز الجديد' : 'التأكيد' }}</div>
-        <div class="pin-dots" :class="{err: !!err}" style="margin-top:12px"><i v-for="n in PIN_LENGTH" :key="n" :class="{on: n <= pin.length}"></i></div>
+      <template v-if="isPw">
+        <div class="t-label">{{ first === null ? 'كلمة المرور الجديدة' : 'التأكيد' }}</div>
+        <password-entry :key="first === null ? 'a' : 'b'" v-model="pw" :meter="first === null" :error="!!err" :disabled="busy" autofocus style="margin-top:12px" @enter="typed"></password-entry>
         <div class="t-small coral" style="margin-top:8px;min-height:18px">{{ err }}</div>
-        <pin-pad :disabled="busy" @digit="digit" @back="pin = pin.slice(0, -1)"></pin-pad>
-        <div class="t-small" style="margin-top:16px">أو اكتب الرمز من لوحة المفاتيح <span class="kbd">0–9</span></div>
+        <button class="btn primary" style="width:100%;margin-top:6px" :disabled="busy || !pw" @click="typed">{{ first === null ? 'متابعة' : 'حفظ' }}</button>
       </template>
       <template v-else>
         <div class="t-label">{{ first === null ? 'ارسم النمط' : 'ارسمه مرة أخرى' }}</div>
@@ -258,7 +270,8 @@ export const LockScreen = {
     onMounted(() => { refresh(); timer = setInterval(refresh, 500); });
     onBeforeUnmount(() => clearInterval(timer));
     const pattern = computed(() => g.secretKind === 'pattern');
-    const word = computed(() => (pattern.value ? 'النمط' : 'الرمز'));
+    const word = computed(() => (pattern.value ? 'النمط' : 'كلمة المرور'));
+    const pw = ref('');
     const hello = computed(() => g.helloLock && !!g.helloLockBlob && S.info && S.info.hello);
 
     const tryCode = async (code) => {
@@ -277,8 +290,9 @@ export const LockScreen = {
         if (d) g.lockUntil = Date.now() + d * 1000;
         C.saveGlobal();
         C.logAttempt('app');
-        err.value = pattern.value ? 'النمط غير صحيح' : 'الرمز غير صحيح';
+        err.value = pattern.value ? 'النمط غير صحيح' : 'كلمة المرور غير صحيحة';
         pin.value = '';
+        pw.value = '';
         refresh();
       } finally { busy.value = false; }
     };
@@ -297,23 +311,24 @@ export const LockScreen = {
     onMounted(() => { if (hello.value) setTimeout(useHello, 400); });
     const forgot = () => C.inform(`نسيت ${word.value}؟`, `امسح بيانات QsCrypt على هذا الحاسوب من الإعدادات بعد الدخول، أو احذف مجلد بياناته:\n${S.info.dataDir}\nتُحذف قائمة الخزنات و${word.value} وجهات الاتصال فقط، وتبقى حاوياتك وملفاتك المشفّرة سليمة وتفتحها بكلمات مرورها أو بمفاتيح الاسترداد.`);
     const waitText = computed(() => C.duration(wait.value));
-    return { pin, err, busy, wait, waitText, digit, tryCode, pattern, word, hello, useHello, forgot, PIN_LENGTH, S };
+    const submit = () => { if (pw.value) { err.value = ''; tryCode(pw.value); } };
+    return { pin, pw, submit, err, busy, wait, waitText, digit, tryCode, pattern, word, hello, useHello, forgot, PIN_LENGTH, S };
   },
   template: `<div class="lock2" style="flex:1">
     <div class="side">
       <img src="img/vd/qs_emblem.svg" style="width:64px;height:64px;filter:drop-shadow(0 0 14px rgba(201,162,74,.3))" alt="">
       <div class="t-display" style="margin-top:18px">أهلاً من جديد</div>
-      <div class="t-body muted" style="margin-top:6px">افتح QsCrypt {{ pattern ? 'بالنمط' : 'بالرمز السري' }}</div>
+      <div class="t-body muted" style="margin-top:6px">افتح QsCrypt {{ pattern ? 'بالنمط' : 'بكلمة المرور' }}</div>
       <div class="note" style="margin-top:22px"><i class="ic i-lock"></i><span>{{ S.global.closeVaultsOnLock ? 'الخزنات المفتوحة أُغلقت مع القفل. ' : '' }}خزناتك وملفاتك المشفّرة لا تتأثر بهذا {{ word }}، فلكل حاوية كلمة مرورها.</span></div>
       <button class="btn ghost" style="align-self:flex-start;margin-top:14px;padding:0 4px;color:var(--brass)" @click="forgot">نسيت {{ word }}؟</button>
     </div>
     <div class="pane">
       <template v-if="!pattern">
-        <div class="t-label">رمز QsCrypt</div>
-        <div class="pin-dots" :class="{err: !!err}" style="margin-top:12px"><i v-for="n in PIN_LENGTH" :key="n" :class="{on: n <= pin.length}"></i></div>
+        <div class="t-label">كلمة مرور QsCrypt</div>
+        <password-entry v-model="pw" :error="!!err" :disabled="busy || wait > 0" autofocus style="margin-top:12px" @enter="submit"></password-entry>
         <div class="t-small coral" style="margin-top:8px;min-height:18px">{{ wait ? 'محاولات كثيرة. انتظر ' + waitText : err }}</div>
-        <pin-pad :hello="hello" :disabled="busy || wait > 0" @digit="digit" @back="pin = pin.slice(0, -1)" @hello="useHello"></pin-pad>
-        <div class="t-small" style="margin-top:16px">أو اكتب الرمز من لوحة المفاتيح <span class="kbd">0–9</span></div>
+        <button class="btn primary" style="width:100%;margin-top:6px" :disabled="busy || wait > 0 || !pw" @click="submit"><i class="ic i-unlock"></i>{{ busy ? 'جارٍ التحقق…' : 'افتح' }}</button>
+        <button v-if="hello" class="btn secondary sm" style="margin-top:12px" @click="useHello"><i class="ic i-finger"></i>Windows Hello</button>
       </template>
       <template v-else>
         <div class="t-label">ارسم نمط QsCrypt</div>

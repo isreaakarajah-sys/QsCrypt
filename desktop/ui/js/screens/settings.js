@@ -18,8 +18,8 @@ export const Settings = {
     const setProtect = async (v) => { g.protectScreen = v; save(); await invoke('set_protected', { on: v }); };
     const setFileTypes = async (v) => { const ok = await invoke('file_types', { enable: v }); if (ok) { fileTypes.value = v; C.toast(v ? 'تفتح ملفات .qsv و.qsc بالنقر المزدوج' : 'أُلغي ربط الملفات'); } else C.fail('تعذّر تعديل ربط الملفات'); };
     const setDisguise = async (v) => {
-      if (v && g.secretKind !== 'pin') {
-        C.inform('وضع الآلة الحاسبة', 'يحتاج قفلاً برمز من 6 أرقام: تكتبه في الآلة الحاسبة ثم تضغط «=». اختر رمزاً من «قفل التطبيق» أولاً.');
+      if (v && !(g.secretKind === 'pin' || (g.secretKind === 'password' && g.secretDigits))) {
+        C.inform('وضع الآلة الحاسبة', 'يحتاج كلمة مرور من أرقام فقط (6 أرقام أو أكثر): تكتبها في الآلة الحاسبة ثم تضغط «=». غيّرها من «قفل التطبيق» أولاً.');
         return;
       }
       if (v && !(await C.ask('وضع الآلة الحاسبة', 'يظهر QsCrypt كآلة حاسبة تعمل فعلاً، باسم «الآلة الحاسبة» وأيقونتها، في النافذة وشريط المهام.\nلفتحه: اكتب رمز QsCrypt ثم اضغط «=». رمز الطوارئ يعمل أيضاً.', 'تفعيل', { icon: 'calc' }))) return;
@@ -42,7 +42,7 @@ export const Settings = {
 
     <div class="section"><span class="t">قفل التطبيق</span></div>
     <div class="rows">
-      <set-row icon="lock" :title="g.secretKind === 'none' ? 'بدون قفل' : g.secretKind === 'pattern' ? 'النمط' : 'رمز من 6 أرقام'" sub="غيّر الرمز أو النمط أو طريقة القفل" click @click="C.go('LockSettings', {title: 'قفل التطبيق'})"></set-row>
+      <set-row icon="lock" :title="g.secretKind === 'none' ? 'بدون قفل' : g.secretKind === 'pattern' ? 'النمط' : g.secretKind === 'password' ? 'كلمة مرور' : 'رمز من 6 أرقام'" sub="غيّر كلمة المرور أو النمط أو طريقة القفل" click @click="C.go('LockSettings', {title: 'قفل التطبيق'})"></set-row>
       <div class="row"><i class="ic i-clock"></i><div class="tx"><div class="a">القفل التلقائي</div><div class="b">بعد مدة دون استخدام QsCrypt</div></div><qs-select v-model="g.autoLockMs" :options="AUTOLOCK" style="width:130px" @update:model-value="save"></qs-select></div>
       <set-row icon="monitor" title="القفل عند قفل ويندوز" sub="Win+L، أو السكون، أو شاشة القفل" v-model="g.lockOnWindowsLock" @update:model-value="save"></set-row>
       <set-row icon="vault" title="إقفال الخزنات مع قفل التطبيق" sub="تُغلق كل الخزنات وتُفصل الأقراص عند القفل" v-model="g.closeVaultsOnLock" @update:model-value="save"></set-row>
@@ -108,7 +108,7 @@ export const LockSettings = {
   <div v-else class="scroll">
     <div class="head"><button class="back" @click="C.back()"><i class="ic i-back"></i></button><div class="grow"><h1 style="font-size:19px">قفل التطبيق</h1></div></div>
     <div class="rows" style="margin-top:12px">
-      <set-row icon="key" :title="g.secretKind === 'none' ? 'اختر رمزاً أو نمطاً' : 'تغيير الرمز أو النمط'" click @click="mode = 'change'"></set-row>
+      <set-row icon="key" :title="g.secretKind === 'none' ? 'اختر كلمة مرور أو نمطاً' : 'تغيير كلمة المرور أو النمط'" click @click="mode = 'change'"></set-row>
       <set-row v-if="hello && g.secretKind && g.secretKind !== 'none'" icon="finger" title="الفتح بـ Windows Hello" sub="الوجه أو البصمة أو رمز ويندوز بدل كتابة رمز QsCrypt" :model-value="!!g.helloLock" @update:model-value="setHello"></set-row>
       <set-row v-if="g.secretKind && g.secretKind !== 'none'" icon="mask" :title="g.duressHash ? 'تغيير رمز الطوارئ' : 'رمز الطوارئ'" sub="رمز ثانٍ يفتح التطبيق فارغاً إن أُجبرت على فتحه" click @click="mode = 'duress'"></set-row>
       <set-row v-if="g.duressHash" icon="close" title="إزالة رمز الطوارئ" click @click="removeDuress"></set-row>

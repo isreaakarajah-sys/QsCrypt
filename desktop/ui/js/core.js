@@ -558,7 +558,8 @@ export async function setSecret(kind, secret) {
   const { salt, hash } = await hashSecret(secret);
   // A new main code equal to the duress code would make the duress code useless.
   if (S.global.duressHash && (await checkHash(secret, S.global.duressSalt, S.global.duressHash))) { S.global.duressSalt = ''; S.global.duressHash = ''; }
-  Object.assign(S.global, { secretKind: kind, pinSalt: salt, pinHash: hash, failCount: 0, lockUntil: 0 });
+  // Whether it can be typed into the calculator disguise (digits only).
+  Object.assign(S.global, { secretKind: kind, pinSalt: salt, pinHash: hash, failCount: 0, lockUntil: 0, secretDigits: kind === 'pin' || /^\d{6,}$/.test(secret) });
   saveGlobal();
 }
 

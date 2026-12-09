@@ -38,7 +38,7 @@ export const Calculator = {
       if (k === '⌫') { expr.value = (shown.value && shown.value !== 'خطأ' ? shown.value : expr.value).slice(0, -1); shown.value = null; return; }
       if (k === '=') {
         const code = expr.value;
-        if (/^\d{6}$/.test(code) && (S.global.lockUntil || 0) <= Date.now() && S.global.secretKind === 'pin') {
+        if (/^\d{6,}$/.test(code) && (S.global.lockUntil || 0) <= Date.now() && (S.global.secretKind === 'pin' || (S.global.secretKind === 'password' && S.global.secretDigits))) {
           checking.value = true;
           const which = await C.whichCode(code);
           checking.value = false;

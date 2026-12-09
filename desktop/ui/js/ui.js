@@ -36,15 +36,18 @@ export const QsField = {
   setup(props) {
     const show = ref(false);
     const focus = ref(false);
+    const caps = ref(false);
     const el = ref(null);
+    const keys = (e) => { if (props.password && e.getModifierState) caps.value = e.getModifierState('CapsLock'); };
     onMounted(() => { if (props.autofocus) nextTick(() => el.value && el.value.focus()); });
-    return { show, focus, el };
+    return { show, focus, caps, keys, el };
   },
   template: `<div class="field" :class="{focus}">
     <i v-if="icon" class="ic" :class="'i-' + icon" :style="focus ? 'color:var(--brass)' : ''"></i>
     <input ref="el" :type="password && !show ? 'password' : 'text'" :value="modelValue" :placeholder="placeholder" :maxlength="maxlength" :inputmode="inputmode"
       :class="{pw: password || mono, ltr: ltr}" :style="center ? 'text-align:center' : ''" :disabled="disabled" spellcheck="false" autocomplete="off"
-      @input="$emit('update:modelValue', $event.target.value)" @focus="focus = true" @blur="focus = false" @keydown.enter="$emit('enter')">
+      @input="$emit('update:modelValue', $event.target.value)" @focus="focus = true" @blur="focus = false; caps = false" @keydown="keys" @keyup="keys" @keydown.enter="$emit('enter')">
+    <span v-if="caps && focus" class="capsbadge" title="Caps Lock مفعّل">⇪ Caps</span>
     <button v-if="password" type="button" class="end" tabindex="-1" :title="show ? 'إخفاء' : 'إظهار'" @click="show = !show"><i class="ic" :class="show ? 'i-eyeoff' : 'i-eye'"></i></button>
     <slot></slot>
   </div>`,
@@ -215,5 +218,35 @@ export const Keyfiles = {
   template: `<div>
     <button type="button" class="field select" style="width:100%" @click="add"><span class="v" :class="{muted: !(modelValue && modelValue.length)}">{{ modelValue && modelValue.length ? modelValue.length + ' ملف مفاتيح' : 'إضافة…' }}</span><i class="ic i-plus s16"></i></button>
     <div v-if="modelValue && modelValue.length" class="kflist"><span v-for="p in modelValue" :key="p" class="kf" :title="p">{{ name(p) }}<button @click="remove(p)"><i class="ic s14 i-close"></i></button></span></div>
+  </div>`,
+};
+
+/** One field for a password of letters, digits and symbols: show / hide,
+ *  a Caps Lock warning and (optionally) a strength meter. No number pad. */
+export const PasswordEntry = {
+  props: { modelValue: String, placeholder: String, autofocus: Boolean, disabled: Boolean, error: Boolean, meter: Boolean },
+  emits: ['update:modelValue', 'enter'],
+  setup(props) {
+    const show = ref(false);
+    const caps = ref(false);
+    const focus = ref(false);
+    const el = ref(null);
+    const keys = (e) => { if (e.getModifierState) caps.value = e.getModifierState('CapsLock'); };
+    onMounted(() => { if (props.autofocus) nextTick(() => el.value && el.value.focus()); });
+    const refocus = () => nextTick(() => el.value && el.value.focus());
+    return { show, caps, focus, el, keys, refocus };
+  },
+  template: `<div class="pwentry" :class="{focus, error, disabled}">
+    <div class="pwbox">
+      <i class="ic i-key"></i>
+      <input ref="el" :type="show ? 'text' : 'password'" :value="modelValue" :placeholder="placeholder" :disabled="disabled" dir="ltr"
+        spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="كلمة المرور"
+        @input="$emit('update:modelValue', $event.target.value)" @keydown="keys" @keyup="keys" @focus="focus = true" @blur="focus = false; caps = false" @keydown.enter="$emit('enter')">
+      <button type="button" class="eye" tabindex="-1" :title="show ? 'إخفاء' : 'إظهار'" @mousedown.prevent @click="show = !show; refocus()"><i class="ic" :class="show ? 'i-eyeoff' : 'i-eye'"></i></button>
+    </div>
+    <div class="pwfoot">
+      <qs-strength v-if="meter" :pw="modelValue"></qs-strength>
+      <span v-if="caps" class="caps"><i class="ic s14 i-alert"></i>Caps Lock مفعّل</span>
+    </div>
   </div>`,
 };
