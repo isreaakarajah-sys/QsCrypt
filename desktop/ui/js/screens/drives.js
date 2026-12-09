@@ -6,6 +6,7 @@ import { ref, computed, onMounted, onBeforeUnmount } from '../vendor/vue.esm-bro
 import * as C from '../core.js';
 import { S, invoke } from '../core.js';
 import { openMenu } from '../ui.js';
+import { resumeInPlace } from './inplace.js';
 
 const KIND = { bitlocker: 'BitLocker', qscrypt: 'QsCrypt', encrypted: 'مشفّر (VeraCrypt؟)', fat: 'FAT', exfat: 'exFAT', ntfs: 'NTFS', empty: 'فارغ', unknown: 'غير معروف', partitioned: 'مقسّم' };
 
@@ -81,12 +82,13 @@ export const Drives = {
     const target = (d, p) => {
       const dr = S.drives[d.number];
       const t = p ? `${title(d)} · القسم ${p.index + 1}` : title(d);
-      return { handle: dr.handle, start: p ? p.start : 0, size: p ? p.size : dr.size, title: t, where: `${title(d)} · ${d.bus || 'USB'}`, key: `usb:${(d.vendor + d.product).trim()}:${d.size}:${p ? p.start : 0}` };
+      return { handle: dr.handle, start: p ? p.start : 0, size: p ? p.size : dr.size, title: t, where: `${title(d)} · ${d.bus || 'USB'}`, key: `usb:${(d.vendor + d.product).trim()}:${d.size}:${p ? p.start : 0}`, inplace: !!(p && p.inplace === 'done') };
     };
     const openPart = (d, p) => {
       const t = target(d, p);
       const s = S.sessions.find((x) => x.usb && x.usb.handle === t.handle && x.usb.start === t.start);
       if (s) { C.go('Vault', { handle: s.handle, path: '/' }); return; }
+      if (p && p.inplace === 'running') { resumeInPlace(t).then(() => refresh()); return; }
       C.go('Unlock', { usb: t, title: t.title, size: t.size });
     };
     const encrypt = (d, p) => {
@@ -95,7 +97,9 @@ export const Drives = {
     };
     const partMenu = (ev, d, p) => openMenu(ev, [
       { label: 'فتح', icon: 'unlock', action: () => openPart(d, p) },
-      { label: 'تشفير هذا القسم (يمسح ما عليه)', icon: 'lock', danger: true, action: () => encrypt(d, p) },
+      p.inplace === 'running' && { label: 'تابع التشفير من حيث توقف', icon: 'lock', action: () => resumeInPlace(target(d, p)).then(() => refresh()) },
+      !p.inplace && !['qscrypt', 'bitlocker', 'encrypted'].includes(p.kind) && { label: 'تشفير دون مسح البيانات…', icon: 'lock', action: () => C.go('InPlace', { usb: target(d, p), title: 'تشفير دون مسح' }) },
+      !p.inplace && { label: 'تشفير هذا القسم (يمسح ما عليه)', icon: 'lock', danger: true, action: () => encrypt(d, p) },
     ]);
     const isOpen = (d) => !!S.drives[d.number];
     return { S, list, loading, err, elevated, refresh, relaunch, open, close, eject, title, openPart, encrypt, partMenu, isOpen, KIND, C };
@@ -130,7 +134,7 @@ export const Drives = {
         <div class="rows" style="margin-top:12px;background:var(--surface2)">
           <div v-for="p in S.drives[d.number].partitions" :key="p.index" class="row click" @click="openPart(d, p)" @contextmenu.prevent="partMenu($event, d, p)">
             <i class="ic" :class="['bitlocker','qscrypt','encrypted'].includes(p.kind) ? 'i-lock' : 'i-hdd'"></i>
-            <div class="tx"><div class="a">القسم {{ p.index + 1 }}<template v-if="p.name"> · {{ p.name }}</template></div><div class="b">{{ KIND[p.kind] || p.kind }} · {{ C.size(p.size) }}</div></div>
+            <div class="tx"><div class="a">القسم {{ p.index + 1 }}<template v-if="p.name"> · {{ p.name }}</template></div><div class="b">{{ KIND[p.kind] || p.kind }}<template v-if="p.inplace === 'running'"> · تشفير غير مكتمل</template> · {{ C.size(p.size) }}</div></div>
             <button class="iconbtn" @click.stop="partMenu($event, d, p)"><i class="ic i-more"></i></button>
           </div>
           <div v-if="!S.drives[d.number].partitions.length" class="row click" @click="openPart(d, null)">

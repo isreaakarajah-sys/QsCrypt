@@ -246,7 +246,7 @@ export class Call {
   file(k, path, mode = 'r') { this.args[k] = this.files.length; this.files.push({ path, mode }); return this; }
   /** A file; `region` ({start, size}) for a container carried inside another file. */
   src(path, mode = 'rw?', region = null) { this.args.src = { fd: this.files.length, ...(region ? { start: region.start, size: region.size } : {}) }; this.files.push({ path, mode }); return this; }
-  srcUsb(t) { this.args.src = { usb: t.handle, start: t.start, size: t.size }; return this; }
+  srcUsb(t) { this.args.src = { usb: t.handle, start: t.start, size: t.size, ...(t.inplace ? { inplace: true } : {}) }; return this; }
   srcInside(handle, path) { this.args.src = { inside: { handle, path } }; return this; }
   context() {
     const now = Math.floor(Date.now() / 1000);
