@@ -12,7 +12,7 @@ export const PRFS = [{ value: 0, label: 'تلقائي' }, { value: 1, label: 'SH
 export function withSource(call, props, mode = 'rw?') {
   if (props.usb) return call.srcUsb(props.usb);
   if (props.inside) return call.srcInside(props.inside.handle, props.inside.path);
-  return call.src(props.path, mode);
+  return call.src(props.path, mode, props.carrier || null);
 }
 
 export function containerKey(props) {
@@ -28,7 +28,7 @@ export async function addSession(handle, props, extra = {}) {
   const s = { handle, key, title: props.title || C.baseName(props.path || ''), path: props.path || '', usb: props.usb || null, inside: props.inside || null, info: info.ok ? info : { format: '' }, opened: Date.now(), mount: null, ...extra };
   S.sessions.push(s);
   if (!props.inside) {
-    C.rememberContainer({ key, kind: props.usb ? 'usb' : 'file', path: props.path || '', name: s.title, size: props.size || 0, format: s.info.format, ea: s.info.ea, fs: s.info.fs, where: props.usb ? props.usb.where : '' });
+    C.rememberContainer({ key, kind: props.usb ? 'usb' : 'file', path: props.path || '', name: s.title, size: props.size || 0, format: s.info.format, ea: s.info.ea, fs: s.info.fs, where: props.usb ? props.usb.where : '', carrier: !!props.carrier });
   }
   return s;
 }

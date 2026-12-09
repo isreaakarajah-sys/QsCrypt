@@ -503,6 +503,9 @@ pub fn sniff(fd: i32) -> String {
             }
             n += k;
         }
+        if let Some((start, csize)) = crate::api3::carried(&mut f) {
+            return Ok(Obj::new().bool("ok", true).str("kind", "carrier").uint("size", size).uint("start", start).uint("containerSize", csize).end());
+        }
         let kind = if qscrypt_core::qvol::is_container(&head[..n]) {
             "container"
         } else if qsc::is_qsc(&head[..n]) {

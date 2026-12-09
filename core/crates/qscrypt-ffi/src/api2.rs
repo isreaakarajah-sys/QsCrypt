@@ -145,6 +145,17 @@ pub(crate) fn source(c: &Call, want_read_only: bool) -> Result<(Box<dyn Disk>, b
     }
     let i = s.get("fd").i64_or(0);
     let fd = *c.fds.get(i.max(0) as usize).ok_or_else(|| Error::invalid("missing file descriptor"))?;
+    // A container carried inside another file: only its bytes.
+    if let Some(start) = s.get("start").as_i64().filter(|v| *v > 0) {
+        let (d, ro) = match disk_from_fd(fd, want_read_only) {
+            Ok(d) => (d, want_read_only),
+            Err(_) if !want_read_only => (disk_from_fd(fd, true)?, true),
+            Err(e) => return Err(e),
+        };
+        let shared: qscrypt_core::part::SharedDisk = Arc::new(Mutex::new(Box::new(d)));
+        let size = s.get("size").u64_or(0);
+        return Ok((Box::new(DiskView::new(shared, start as u64, size, ro)?), ro));
+    }
     match disk_from_fd(fd, want_read_only) {
         Ok(d) => Ok((Box::new(d), want_read_only)),
         Err(_) if !want_read_only => Ok((Box::new(disk_from_fd(fd, true)?), true)),
@@ -257,7 +268,8 @@ fn policy_json(h: &Header) -> String {
         .uint("recipients", h.recipients as u64)
         .uint("shared", h.shared as u64)
         .bool("openOnce", p.open_once)
-        .bool("autoOpen", p.auto_open);
+        .bool("autoOpen", p.auto_open)
+        .bool("friendsReadOnly", p.friends_read_only);
     if let Some(a) = p.offline_only {
         o = o.str("offlineOnly", action_str(a));
     }
@@ -285,6 +297,7 @@ fn parse_policy(v: &Value) -> Policy {
         open_once: v.get("openOnce").bool_or(false),
         max_attempts: v.get("maxAttempts").as_i64().filter(|n| (1..=255).contains(n)).map(|n| (n as u8, parse_action(v.get("attemptsAction")).unwrap_or(Action::Destroy))),
         auto_open: v.get("autoOpen").bool_or(false),
+        friends_read_only: v.get("friendsReadOnly").bool_or(false),
     }
 }
 
@@ -468,6 +481,9 @@ pub(crate) fn unlock_and<T>(c: &Call, f: impl FnOnce(&Unlock) -> Result<T>) -> R
 
 fn open_qvol(c: &Call, mut disk: Box<dyn Disk>, ro: bool, tz: i32) -> Result<String> {
     let header = qvol::read_header(disk.as_mut())?;
+    // A contact's key opens it read-only when the owner chose so.
+    let by_contact = c.args.get("unlock").str_or("") == "identity";
+    let ro = ro || (header.policy.friends_read_only && by_contact);
     let verdict = header.evaluate(&context(c));
     if let Some(j) = verdict_json(&verdict, &header) {
         if matches!(verdict, Verdict::Destroy(_)) {

@@ -12,7 +12,7 @@ export function newProtection() {
     expiry: false, expiryDays: '7', expiryDestroy: true,
     openOnce: false, attempts: false, attemptsN: '5', autoOpen: false,
     duress: false, duressPassword: '', recovery: false, sign: false,
-    recipients: [], includeMe: true,
+    recipients: [], includeMe: true, friendsReadOnly: false,
   });
 }
 
@@ -27,6 +27,7 @@ export function policyOf(p) {
   if (p.openOnce) o.openOnce = true;
   if (p.attempts) { o.maxAttempts = Math.min(50, Math.max(1, parseInt(p.attemptsN, 10) || 5)); o.attemptsAction = 'destroy'; }
   if (p.autoOpen) o.autoOpen = true;
+  if (p.friendsReadOnly && p.recipients.length) o.friendsReadOnly = true;
   return o;
 }
 
@@ -125,6 +126,7 @@ export function summary(p) {
   if (p.recovery) out.push('مفتاح استرداد');
   if (p.sign) out.push('موقّع باسمك');
   if (p.autoOpen) out.push('فتح تلقائي');
+  if (p.friendsReadOnly && p.recipients.length) out.push('الأصدقاء: قراءة فقط');
   return out;
 }
 
@@ -163,6 +165,9 @@ export const ProtectionEditor = {
       <div class="tx"><div class="a">من يستطيع فتحه</div><div class="b">اختر جهات اتصال يفتحونه بهويتهم دون كلمة مرور</div>
         <div v-if="contacts.length" class="chips" style="margin-top:8px"><button v-for="c in contacts" :key="c.fingerprint" class="chip" :class="{on: chosen(c)}" @click="pick(c)">{{ c.name }}</button></div>
         <div v-else class="t-small" style="margin-top:6px">لا جهات اتصال بعد. أضفها من «جهات الاتصال».</div>
+        <div v-if="props.p.recipients.length && !props.file" style="margin-top:10px"><div class="t-small" style="margin-bottom:6px">صلاحية الأصدقاء في الحاوية</div>
+          <qs-chips :model-value="props.p.friendsReadOnly" @update:model-value="props.p.friendsReadOnly = $event" :options="[{value:false,label:'تحكم كامل'},{value:true,label:'قراءة فقط'}]"></qs-chips>
+          <div class="t-small muted" style="margin-top:4px">{{ props.p.friendsReadOnly ? 'يفتحها الأصدقاء بهويتهم للقراءة والنسخ فقط؛ أنت تفتحها بكلمة المرور للتعديل.' : 'يضيف الأصدقاء ويحذفون كما تفعل أنت.' }}</div></div>
         <label v-if="props.p.recipients.length" class="t-small" style="display:flex;gap:8px;align-items:center;margin-top:8px"><qs-switch v-model="props.p.includeMe"></qs-switch>{{ mineCount ? 'أنا أيضاً (بهويتي وأجهزتي المربوطة)' : 'أنا أيضاً (بهويتي)' }}</label>
       </div>
     </div>

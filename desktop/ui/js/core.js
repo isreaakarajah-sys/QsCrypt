@@ -243,7 +243,8 @@ export class Call {
   }
   blobIndex(bytes) { if (!bytes) return -1; this.blobs.push(Array.from(bytes)); return this.blobs.length - 1; }
   file(k, path, mode = 'r') { this.args[k] = this.files.length; this.files.push({ path, mode }); return this; }
-  src(path, mode = 'rw?') { this.args.src = { fd: this.files.length }; this.files.push({ path, mode }); return this; }
+  /** A file; `region` ({start, size}) for a container carried inside another file. */
+  src(path, mode = 'rw?', region = null) { this.args.src = { fd: this.files.length, ...(region ? { start: region.start, size: region.size } : {}) }; this.files.push({ path, mode }); return this; }
   srcUsb(t) { this.args.src = { usb: t.handle, start: t.start, size: t.size }; return this; }
   srcInside(handle, path) { this.args.src = { inside: { handle, path } }; return this; }
   context() {

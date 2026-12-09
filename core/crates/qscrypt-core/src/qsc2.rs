@@ -106,6 +106,10 @@ pub struct Policy {
     pub max_attempts: Option<(u8, Action)>,
     /// After the first opening, the recipient's phone opens it without a password.
     pub auto_open: bool,
+    /// Containers: opened through a contact's key (not the owner's password or
+    /// recovery key), the app opens it read-only. Older versions refuse a
+    /// header with this tag rather than ignore it.
+    pub friends_read_only: bool,
 }
 
 impl Policy {
@@ -133,6 +137,9 @@ impl Policy {
         if self.auto_open {
             tlv(0x05, &[]);
         }
+        if self.friends_read_only {
+            tlv(0x06, &[]);
+        }
         out
     }
 
@@ -153,6 +160,7 @@ impl Policy {
                 (0x03, 0) => p.open_once = true,
                 (0x04, 2) => p.max_attempts = Some((v[0].max(1), Action::from_byte(v[1]).ok_or_else(bad)?)),
                 (0x05, 0) => p.auto_open = true,
+                (0x06, 0) => p.friends_read_only = true,
                 // Unknown policies from a newer version: refuse rather than ignore.
                 _ if tag & 0x80 == 0 => return Err(Error::unsupported("a policy from a newer QsCrypt version")),
                 _ => {}
@@ -1011,7 +1019,7 @@ mod tests {
     fn policies_are_authenticated_and_evaluated() {
         let b = RefBackend::with_fakes();
         let mut o = opts(Some(b"pw"));
-        o.policy = Policy { offline_only: Some(Action::Destroy), expires: Some((1_780_000_000, Action::Refuse)), open_once: true, max_attempts: Some((3, Action::Destroy)), auto_open: true };
+        o.policy = Policy { offline_only: Some(Action::Destroy), expires: Some((1_780_000_000, Action::Refuse)), open_once: true, max_attempts: Some((3, Action::Destroy)), auto_open: true, friends_read_only: true };
         let f = enc(&o, b"x");
         let h = read_header(&mut &f[..]).unwrap();
         assert_eq!(h.policy, o.policy);

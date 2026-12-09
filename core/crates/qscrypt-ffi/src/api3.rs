@@ -125,6 +125,8 @@ pub fn call(method: &str, c: &Call, progress: &mut dyn FnMut(u64, u64) -> bool) 
         "disguise.wrap" => disguise_wrap(c, progress),
         "disguise.unwrap" => disguise_unwrap(c, progress),
         "disguise.probe" => disguise_probe(c),
+        "disguise.carry" => carry(c, progress),
+        "disguise.uncarry" => uncarry(c, progress),
         "msg.seal" => msg_seal(c),
         "msg.open" => msg_open(c),
         "msg.hidePdf" => msg_hide_pdf(c),
@@ -1128,6 +1130,122 @@ fn msg_open(c: &Call) -> Result<String> {
     Ok(json)
 }
 
+// ------------------------------------------------------------ a container carried by a real file
+
+/// A container after a real file (a video, a picture, a PDF...): the file
+/// still plays or opens as before, since players stop at the end of their
+/// own data, and QsCrypt opens the container inside it in place (adding,
+/// copying, deleting) whatever the file's extension. Layout:
+/// `file | zeros to 4 KiB | container | MAGIC start size MAGIC`.
+pub const CARRY_MAGIC: &[u8; 8] = b"QSCARRY1";
+pub const CARRY_TRAILER: u64 = 32;
+
+/// (start, size) of a container carried by the file `f`, if it is one.
+pub fn carried(f: &mut std::fs::File) -> Option<(u64, u64)> {
+    let len = f.seek(SeekFrom::End(0)).ok()?;
+    if len < CARRY_TRAILER {
+        return None;
+    }
+    let mut t = [0u8; 32];
+    f.seek(SeekFrom::Start(len - CARRY_TRAILER)).ok()?;
+    f.read_exact(&mut t).ok()?;
+    if &t[..8] != CARRY_MAGIC || &t[24..] != CARRY_MAGIC {
+        return None;
+    }
+    let start = u64::from_le_bytes(t[8..16].try_into().ok()?);
+    let size = u64::from_le_bytes(t[16..24].try_into().ok()?);
+    if start % 4096 != 0 || start.checked_add(size)? != len - CARRY_TRAILER {
+        return None;
+    }
+    let mut head = [0u8; 512];
+    f.seek(SeekFrom::Start(start)).ok()?;
+    f.read_exact(&mut head).ok()?;
+    let _ = f.seek(SeekFrom::Start(0));
+    qscrypt_core::qvol::is_container(&head).then_some((start, size))
+}
+
+fn carry(c: &Call, progress: &mut dyn FnMut(u64, u64) -> bool) -> Result<String> {
+    let mut cover = api2::reader(c, "cover")?;
+    let mut input = api2::reader(c, "in")?;
+    let cover_len = cover.get_ref().metadata().map(|m| m.len()).unwrap_or(0);
+    let size = input.get_ref().metadata().map(|m| m.len()).unwrap_or(0);
+    {
+        let mut head = [0u8; 512];
+        input.read_exact(&mut head).map_err(|_| Error::invalid("not a QsCrypt container"))?;
+        if !qscrypt_core::qvol::is_container(&head) {
+            return Err(Error::invalid("only QsCrypt containers can be carried"));
+        }
+        input.seek(SeekFrom::Start(0))?;
+    }
+    if carried(cover.get_mut()).is_some() {
+        return Err(Error::invalid("this file already carries a container"));
+    }
+    cover.seek(SeekFrom::Start(0))?;
+    let out_fd = c.fd("out").ok_or_else(|| Error::invalid("missing output"))?;
+    let out_file = file_from_fd(out_fd)?;
+    let _ = out_file.set_len(0);
+    let mut out = BufWriter::with_capacity(1 << 20, out_file);
+    let total = cover_len + size;
+    let mut done = 0u64;
+    let mut buf = vec![0u8; 1 << 20];
+    for (r, n) in [(&mut cover as &mut dyn Read, cover_len), (&mut input as &mut dyn Read, size)] {
+        let mut left = n;
+        while left > 0 {
+            let want = (left as usize).min(buf.len());
+            r.read_exact(&mut buf[..want])?;
+            out.write_all(&buf[..want])?;
+            left -= want as u64;
+            done += want as u64;
+            if !progress(done, total) {
+                return Err(Error::Cancelled);
+            }
+        }
+        if n == cover_len && done == cover_len {
+            let pad = (4096 - cover_len % 4096) % 4096;
+            out.write_all(&vec![0u8; pad as usize])?;
+        }
+    }
+    let start = cover_len.div_ceil(4096) * 4096;
+    let mut t = Vec::with_capacity(32);
+    t.extend_from_slice(CARRY_MAGIC);
+    t.extend_from_slice(&start.to_le_bytes());
+    t.extend_from_slice(&size.to_le_bytes());
+    t.extend_from_slice(CARRY_MAGIC);
+    out.write_all(&t)?;
+    out.flush()?;
+    let _ = out.get_ref().sync_all();
+    Ok(Obj::new().bool("ok", true).uint("start", start).uint("size", size).end())
+}
+
+/// The container a file carries, back as a container file of its own.
+fn uncarry(c: &Call, progress: &mut dyn FnMut(u64, u64) -> bool) -> Result<String> {
+    let fd = c.fd("in").ok_or_else(|| Error::invalid("missing input"))?;
+    let mut input = file_from_fd(fd)?;
+    let (start, size) = carried(&mut input).ok_or_else(|| Error::invalid("this file carries no container"))?;
+    input.seek(SeekFrom::Start(start))?;
+    let out_fd = c.fd("out").ok_or_else(|| Error::invalid("missing output"))?;
+    let out_file = file_from_fd(out_fd)?;
+    let _ = out_file.set_len(0);
+    let mut out = BufWriter::with_capacity(1 << 20, out_file);
+    let mut r = input.take(size);
+    let mut buf = vec![0u8; 1 << 20];
+    let mut done = 0u64;
+    loop {
+        let n = r.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        out.write_all(&buf[..n])?;
+        done += n as u64;
+        if !progress(done, size) {
+            return Err(Error::Cancelled);
+        }
+    }
+    out.flush()?;
+    let _ = out.get_ref().sync_all();
+    Ok(Obj::new().bool("ok", true).uint("size", done).end())
+}
+
 // ------------------------------------------------------------ a message inside a PDF
 
 /// Each code of the message is one PDF comment line after the end of the
@@ -1650,6 +1768,49 @@ mod tests {
         let huge: Vec<u8> = (0..60000).map(|_| b"abcdefghijklmnopqrstuvwxyz0123456789"[(rnd() % 36) as usize]).collect();
         let r = api2::call("msg.seal", "{\"text\":0,\"password\":1}", &[Secret::from_slice(&huge), pw], &[], &mut |_, _| true);
         assert!(r.contains("too_long"), "{}", &r[..r.len().min(200)]);
+    }
+
+    #[test]
+    fn a_container_carried_by_a_video() {
+        let (pc, pv, po, pu) = (tmp("box.qsv"), tmp("clip.mp4"), tmp("clip2.mp4"), tmp("back.qsv"));
+        let pw = Secret::from_slice(b"pw");
+        let f = File::options().read(true).write(true).create(true).truncate(true).open(&pc).unwrap();
+        let r = api2::call("volume.create", &format!("{{\"src\":{{\"fd\":0}},\"format\":\"qscrypt\",\"size\":{},\"password\":0,\"fs\":\"fat\",\"quick\":true}}", 4 << 20), &[pw.clone()], &[f.as_raw_fd()], &mut |_, _| true);
+        assert!(r.contains("\"ok\":true"), "{r}");
+        let video: Vec<u8> = (0..100_003u32).map(|i| (i * 7) as u8).collect();
+        std::fs::write(&pv, &video).unwrap();
+        let (cover, inp) = (File::open(&pv).unwrap(), File::open(&pc).unwrap());
+        let out = File::options().read(true).write(true).create(true).truncate(true).open(&po).unwrap();
+        let r = api2::call("disguise.carry", "{\"cover\":0,\"in\":1,\"out\":2}", &[], &[cover.as_raw_fd(), inp.as_raw_fd(), out.as_raw_fd()], &mut |_, _| true);
+        assert!(r.contains("\"ok\":true"), "{r}");
+        let start: u64 = field(&r, "start").parse().unwrap();
+        let size: u64 = field(&r, "size").parse().unwrap();
+        assert_eq!(start, 102_400);
+        // The video bytes are untouched at the start.
+        assert!(std::fs::read(&po).unwrap().starts_with(&video));
+        // Recognised whatever its name.
+        let s = api::sniff(File::open(&po).unwrap().as_raw_fd());
+        assert!(s.contains("\"kind\":\"carrier\""), "{s}");
+        // Opened in place, written to, closed.
+        let f = File::options().read(true).write(true).open(&po).unwrap();
+        let r = api2::call("volume.open", &format!("{{\"src\":{{\"fd\":0,\"start\":{start},\"size\":{size}}},\"password\":0}}"), &[pw.clone()], &[f.as_raw_fd()], &mut |_, _| true);
+        assert!(r.contains("\"ok\":true"), "{r}");
+        let h = handle(&r);
+        put(h, "/secret.txt", b"inside the video");
+        api::close_volume(h);
+        assert!(std::fs::read(&po).unwrap().starts_with(&video));
+        // Taken back out: the same container, with the new file.
+        let (inp, out) = (File::open(&po).unwrap(), File::options().read(true).write(true).create(true).truncate(true).open(&pu).unwrap());
+        let r = api2::call("disguise.uncarry", "{\"in\":0,\"out\":1}", &[], &[inp.as_raw_fd(), out.as_raw_fd()], &mut |_, _| true);
+        assert!(r.contains("\"ok\":true"), "{r}");
+        let f = File::options().read(true).write(true).open(&pu).unwrap();
+        let r = api2::call("volume.open", "{\"src\":{\"fd\":0},\"password\":0}", &[pw], &[f.as_raw_fd()], &mut |_, _| true);
+        let h = handle(&r);
+        assert_eq!(get(h, "/secret.txt"), b"inside the video");
+        api::close_volume(h);
+        for p in [pc, pv, po, pu] {
+            let _ = std::fs::remove_file(p);
+        }
     }
 
     #[test]

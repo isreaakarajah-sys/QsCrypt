@@ -4,6 +4,7 @@ import { ref, computed } from '../vendor/vue.esm-browser.prod.js';
 import * as C from '../core.js';
 import { S, invoke } from '../core.js';
 import { openMenu } from '../ui.js';
+import { changeExtension, carryIn, takeOut, carrierOf } from './disguise.js';
 
 const FORMAT_TAG = { VeraCrypt: 'VeraCrypt', TrueCrypt: 'TrueCrypt', BitLocker: 'BitLocker', QsCrypt: 'QsCrypt', Plain: 'بدون تشفير' };
 
@@ -24,6 +25,7 @@ export async function openPaths(paths) {
     let kind = '';
     try { kind = C.parseJson(await invoke('engine_sniff', { path: single.p })).kind; } catch { /* unreadable */ }
     if (kind === 'qscrypt') { C.go('QscOpen', { path: single.p, title: C.baseName(single.p) }); return; }
+    if (kind === 'carrier') { const carrier = await carrierOf(single.p); C.go('Unlock', { path: single.p, title: C.baseName(single.p), carrier }); return; }
     if (C.CONTAINERS.includes(e) || kind === 'container' || kind === 'bitlocker' || (kind === 'volume' && !['jpg', 'jpeg', 'png', 'mp4', 'pdf', 'docx', 'zip', 'mp3', 'txt'].includes(e))) {
       C.go('Unlock', { path: single.p, title: C.baseName(single.p) });
       return;
@@ -64,7 +66,8 @@ export const Home = {
       const s = S.sessions.find((x) => x.key === c.key);
       if (s) { C.go('Vault', { handle: s.handle, path: '/' }); return; }
       if (c.kind === 'usb') { C.tab('drives'); C.toast('افتح الفلاشة من «الأقراص» ثم القسم المشفّر'); return; }
-      C.go('Unlock', { path: c.path, title: c.name });
+      // A container carried inside another file opens in place.
+      carrierOf(c.path).then((carrier) => C.go('Unlock', { path: c.path, title: c.name, carrier }));
     };
     const where = (c) => {
       if (c.kind === 'usb') return c.where || 'قرص USB';
@@ -74,6 +77,9 @@ export const Home = {
       { label: openKeys.value.has(c.key) ? 'تصفّح' : 'فتح', icon: 'unlock', action: () => openOne(c) },
       c.path && { label: 'إظهار في المستكشف', icon: 'folder', action: () => invoke('reveal', { path: c.path }).catch(() => C.fail('الملف غير موجود في مكانه')) },
       c.path && { label: 'نسخ المسار', icon: 'copy', action: () => C.copyText(c.path) },
+      c.path && { label: 'تغيير الامتداد…', icon: 'mask', action: () => changeExtension(c) },
+      c.path && !c.carrier && { label: 'تمويه داخل فيديو أو صورة أو PDF…', icon: 'mask', action: () => carryIn(c) },
+      c.path && c.carrier && { label: 'إخراج الحاوية من الملف…', icon: 'export', action: () => takeOut(c) },
       S.favorites[c.key] && S.favorites[c.key].hello && { label: 'إلغاء الفتح بـ Windows Hello', icon: 'finger', action: () => { delete S.favorites[c.key]; C.saveProfile(); C.toast('لن تُفتح بـ Windows Hello بعد الآن'); } },
       { sep: true },
       { label: 'إزالة من القائمة', icon: 'close', action: async () => { if (await C.ask('إزالة من القائمة؟', `تُزال «${c.name}» من القائمة فقط. الحاوية نفسها لا تُحذف.`, 'إزالة')) C.forgetContainer(c.key); } },
