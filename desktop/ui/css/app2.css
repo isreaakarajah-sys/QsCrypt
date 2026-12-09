@@ -470,3 +470,7 @@ img, svg, video, canvas { max-width: 100%; }
 @media (max-width: 760px) { .msg-grid { grid-template-columns: minmax(0, 1fr); } }
 .dg-how .tile { margin-bottom: 10px; }
 .dg-how .t-small { margin-top: 4px; line-height: 1.8; }
+.newlooks { grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); margin-top: 0; }
+.newlooks .look { padding: 9px 6px; gap: 3px; }
+.newlooks .look .t-mono { font-size: 10px; }
+.look .t-mono { direction: ltr; unicode-bidi: isolate; }

@@ -8,6 +8,7 @@ import { strength } from '../ui.js';
 import { newProtection, policyOf, recipientCards, showRecoveryKey, ProtectionEditor, summary, myPublic, addPaired, addSharedKeys } from './protect.js';
 import { addSession } from './unlock.js';
 import { ALGO, AlgoCard, marked } from './algoinfo.js';
+import { carrierOf } from './disguise.js';
 
 const MIB = 1024 * 1024;
 const MIN_HIDDEN = MIB + 131072;
@@ -16,6 +17,20 @@ const VC_PRFS = [[1, 'SHA-512'], [2, 'SHA-256'], [3, 'Whirlpool']].map(([value, 
 const TC_PRFS = [[1, 'SHA-512'], [4, 'RIPEMD-160'], [3, 'Whirlpool']].map(([value, label]) => ({ value, label }));
 const SIZES = [[100, '100 MB'], [500, '500 MB'], [1024, '1 GB'], [4096, '4 GB'], [16384, '16 GB'], [0, 'حجم آخر…']].map(([value, label]) => ({ value, label }));
 const EXT = { VeraCrypt: 'hc', TrueCrypt: 'tc', QsCrypt: 'qsv', BitLocker: 'vhd' };
+// How a new QsCrypt container looks from the start: its own .qsv, another
+// extension (Windows shows that type's icon; QsCrypt knows it by its content),
+// or inside a real file that still plays or opens (made from a copy of it).
+const LOOKS = [
+  { value: 'qsv', label: 'بلا تمويه', icon: 'shield', ext: '.qsv' },
+  { value: 'mp4', label: 'فيديو', icon: 'video', ext: '.mp4' },
+  { value: 'jpg', label: 'صورة', icon: 'image', ext: '.jpg' },
+  { value: 'pdf', label: 'مستند PDF', icon: 'file', ext: '.pdf' },
+  { value: 'docx', label: 'مستند Word', icon: 'file', ext: '.docx' },
+  { value: 'zip', label: 'أرشيف', icon: 'archive', ext: '.zip' },
+  { value: 'dat', label: 'ملف بيانات', icon: 'hdd', ext: '.dat' },
+  { value: 'carrier', label: 'داخل ملف حقيقي', icon: 'mask', ext: 'يعمل عادياً' },
+];
+const COVERS = ['mp4', 'mkv', 'mov', 'avi', 'webm', 'mp3', 'm4a', 'wav', 'jpg', 'jpeg', 'png', 'gif', 'pdf', 'zip'];
 const METHODS = [{ value: 'xts128', label: 'XTS-AES 128' }, { value: 'xts256', label: 'XTS-AES 256' }, { value: 'cbc128', label: 'AES-CBC 128' }, { value: 'cbc256', label: 'AES-CBC 256' }];
 
 export const NewVolume = {
@@ -28,7 +43,7 @@ export const NewVolume = {
     const vc = computed(() => format.value === 'VeraCrypt' || format.value === 'TrueCrypt');
     const qs = computed(() => format.value === 'QsCrypt');
     const bl = computed(() => format.value === 'BitLocker');
-    const f = reactive({ disguise: false, qea: 5, kdf: 'normal',
+    const f = reactive({ look: 'qsv', cover: '', qea: 5, kdf: 'normal',
       path: '', sizeMb: 1024, custom: '', fs: '', pw: '', confirm: '', pim: '', ea: 1, prf: 1, method: 'xts128', keyfiles: [],
       fill: 1, hidden: false, hiddenMb: '', hpw: '', hconfirm: '', hpim: '', hkeyfiles: [], label: '',
     });
@@ -50,11 +65,45 @@ export const NewVolume = {
       maxHidden.value = r.ok ? r.json.max : -1;
     });
 
+    // The extension the new file gets: the format's, the disguise's, or the
+    // real file's that carries the container.
+    const disguised = computed(() => qs.value && !props.usb && f.look !== 'qsv');
+    const extNow = () => {
+      if (!qs.value || props.usb || f.look === 'qsv') return EXT[format.value];
+      if (f.look === 'carrier') return f.cover ? C.ext(f.cover) || 'mp4' : 'mp4';
+      return f.look;
+    };
     const choose = async () => {
-      const ext = EXT[format.value];
-      const p = await C.saveAs({ defaultPath: (f.label || (bl.value ? 'قرصي' : 'خزنتي')) + '.' + ext, title: 'مكان الحاوية الجديدة', filters: [{ name: format.value, extensions: [ext] }] });
+      const ext = extNow();
+      const p = await C.saveAs({ defaultPath: (f.label || (f.look === 'carrier' && f.cover ? C.baseName(f.cover).replace(/\.[^.]*$/, '') : bl.value ? 'قرصي' : 'خزنتي')) + '.' + ext, title: 'مكان الحاوية الجديدة', filters: [{ name: disguised.value ? 'ملف' : format.value, extensions: [ext] }] });
       if (p) f.path = p;
     };
+    // A chosen place follows the look: same folder and name, its extension (a free name).
+    const followLook = async () => {
+      if (!f.path) return;
+      const ext = extNow();
+      if (C.ext(f.path) === ext) return;
+      const dir = C.dirName(f.path), base = C.baseName(f.path).replace(/\.[^.]*$/, '');
+      try { f.path = C.winJoin(dir, await invoke('fs_free_name', { dir, name: `${base}.${ext}` })); } catch { f.path = C.winJoin(dir, `${base}.${ext}`); }
+    };
+    const pickCover = async () => {
+      const g = await C.pickFiles({ multiple: false, title: 'الفيديو أو الصورة أو PDF الذي يحمل الحاوية', filters: [{ name: 'فيديو وصور وPDF', extensions: COVERS }] });
+      if (!g.length) return false;
+      f.cover = g[0];
+      await followLook();
+      return true;
+    };
+    const setLook = async (v) => {
+      if (v === 'carrier' && !f.cover && !(await pickCover())) return;
+      f.look = v;
+      await followLook();
+    };
+    const lookHint = computed(() => {
+      if (f.look === 'qsv') return 'ملف .qsv عادي. يمكن تمويهه لاحقاً من قائمة الحاوية.';
+      if (f.look === 'carrier') return 'يُنشأ ملف جديد من نسخة الملف المختار: يُشغَّل أو يُفتح كالمعتاد، وفي آخره الحاوية كاملة. الملف الأصلي لا يتغير، ويحتاج القرص مؤقتاً ضعف حجم الحاوية.';
+      const l = LOOKS.find((x) => x.value === f.look);
+      return `تُنشأ باسم ينتهي بـ \u2066${l.ext}\u2069 فتظهر في ويندوز بأيقونة ${l.label}، لكنها لا تُفتح ببرنامجه. QsCrypt يعرفها من محتواها لا من اسمها.`;
+    });
 
     const problems = computed(() => {
       const out = [];
@@ -74,6 +123,10 @@ export const NewVolume = {
         else if (f.hpw === f.pw) out.push('كلمة المخفي يجب أن تختلف عن الأصلية');
       }
       if (qs.value && prot.duress && (!prot.duressPassword || prot.duressPassword === f.pw)) out.push('كلمة الطوارئ مطلوبة ومختلفة عن الأصلية');
+      if (disguised.value && f.look === 'carrier') {
+        if (!f.cover) out.push('اختر الملف الذي يحمل الحاوية');
+        else if (f.path && f.cover.toLowerCase() === f.path.toLowerCase()) out.push('اختر للحاوية اسماً غير اسم الملف الأصلي');
+      }
       return out;
     });
 
@@ -85,6 +138,14 @@ export const NewVolume = {
       busy.value = { title: props.usb ? 'تشفير القرص' : 'إنشاء الحاوية', done: 0, total: bytes.value };
       const off = C.onProgress(jobId, (d, t) => { busy.value.done = d; busy.value.total = t || busy.value.total; });
       const pw = C.utf8(f.pw);
+      // Inside a real file: the container is made beside it first, then
+      // carried into a copy of that file under the chosen name.
+      const carrying = disguised.value && f.look === 'carrier';
+      let made = f.path;
+      if (carrying) {
+        const dir = C.dirName(f.path), base = C.baseName(f.path).replace(/\.[^.]*$/, '');
+        made = C.winJoin(dir, await invoke('fs_free_name', { dir, name: `${base} - مؤقت.qsv` }));
+      }
       let created;
       try {
         const c = new C.Call('volume.create').put('format', format.value.toLowerCase()).put('size', bytes.value).put('fs', fsChoice.value)
@@ -105,30 +166,45 @@ export const NewVolume = {
           await addPaired(c, prot.recipients, prot.includeMe && prot.recipients.length > 0);
           if (prot.duress && prot.duressPassword) c.blob('duress', C.utf8(prot.duressPassword));
         }
-        if (props.usb) c.srcUsb(props.usb); else c.src(f.path, 'new');
+        if (props.usb) c.srcUsb(props.usb); else c.src(made, 'new');
         created = await c.run({ job: jobId });
       } finally { off(); }
       if (!created.ok) {
         busy.value = null;
-        if (!props.usb && f.path) invoke('fs_remove', { path: f.path }).catch(() => {});
+        if (!props.usb && made) invoke('fs_remove', { path: made }).catch(() => {});
         if (created.code !== 'cancelled') err.value = 'تعذّر الإنشاء: ' + (created.code === 'host' ? created.message : created.error);
         return;
       }
       const key = created.json.recovery;
       if (key) { busy.value = null; await showRecoveryKey(key, bl.value ? 'القرص' : 'الحاوية'); }
       // The owner's first seal, before anything else changes it.
-      if (qs.value && prot.ownerSeal && prot.ownerKey) await C.sealContainer(props.usb ? { usb: props.usb } : { path: f.path }, true);
-      // Disguised right away: the disguise screen, the container closed.
-      if (qs.value && !props.usb && f.disguise) {
-        busy.value = null;
-        C.rememberContainer({ key: C.fileKey(f.path), kind: 'file', path: f.path, name: C.baseName(f.path), size: bytes.value, format: format.value });
-        C.back();
-        C.go('Disguise', { path: f.path, title: 'تمويه حاوية' });
-        return;
+      if (qs.value && prot.ownerSeal && prot.ownerKey) await C.sealContainer(props.usb ? { usb: props.usb } : { path: made }, true);
+      // Into the real file: a copy of it with the container at its end.
+      let region = null;
+      if (carrying) {
+        const cid = C.newJobId();
+        jobId = cid;
+        busy.value = { title: `إخفاء الحاوية داخل «${C.baseName(f.cover)}»`, done: 0, total: 0 };
+        const r = await new C.Call('disguise.carry').file('cover', f.cover, 'r').file('in', made, 'r').file('out', f.path, 'trunc')
+          .run({ job: cid, progress: (d, t) => { if (busy.value) { busy.value.done = d; busy.value.total = t; } } });
+        if (!r.ok) {
+          // The container is kept as a plain .qsv beside it, not lost.
+          busy.value = null;
+          invoke('fs_remove', { path: f.path }).catch(() => {});
+          const dir = C.dirName(made), keep = C.winJoin(dir, await invoke('fs_free_name', { dir, name: C.baseName(f.path).replace(/\.[^.]*$/, '') + '.qsv' }));
+          try { await invoke('fs_rename', { from: made, to: keep }); } catch { /* left as made */ }
+          const at = (await invoke('fs_stat', { path: keep }).catch(() => ({}))).exists ? keep : made;
+          C.rememberContainer({ key: C.fileKey(at), kind: 'file', path: at, name: C.baseName(at), size: bytes.value, format: format.value });
+          if (r.code !== 'cancelled') C.inform('أُنشئت الحاوية دون تمويه', `تعذّر إخفاؤها داخل «${C.baseName(f.cover)}»: ${r.error}\nالحاوية محفوظة في «${C.baseName(at)}»، ويمكن تمويهها لاحقاً من قائمتها.`);
+          C.back();
+          return;
+        }
+        await invoke('fs_remove', { path: made }).catch(() => {});
+        region = await carrierOf(f.path);
       }
       if (meOnly.value && !prot.includeMe) {
         busy.value = null;
-        C.rememberContainer({ key: C.fileKey(f.path), kind: 'file', path: f.path, name: C.baseName(f.path), size: bytes.value, format: format.value });
+        C.rememberContainer({ key: C.fileKey(f.path), kind: 'file', path: f.path, name: C.baseName(f.path), size: bytes.value, format: format.value, ...(region ? { carrier: true } : {}) });
         C.inform('تم الإنشاء', 'لا يفتح هذه الحاوية إلا من اخترتهم من جهات الاتصال.');
         C.back();
         return;
@@ -139,19 +215,19 @@ export const NewVolume = {
       else o.put('unlock', 'password').blob('password', C.utf8(f.pw)).blob('keyfiles', vc.value ? await C.packKeyfiles(f.keyfiles) : null);
       if (f.hidden && vc.value) o.put('protectHidden', true).blob('hiddenPassword', C.utf8(f.hpw)).put('hiddenPim', parseInt(f.hpim, 10) || 0).blob('hiddenKeyfiles', await C.packKeyfiles(f.hkeyfiles));
       o.context();
-      if (props.usb) o.srcUsb(props.usb); else o.src(f.path, 'rw');
+      if (props.usb) o.srcUsb(props.usb); else o.src(f.path, 'rw', region);
       const opened = await o.run();
       f.pw = ''; f.confirm = ''; f.hpw = ''; f.hconfirm = '';
       busy.value = null;
-      const where = props.usb ? { usb: props.usb, title: props.usb.title } : { path: f.path, title: C.baseName(f.path), size: bytes.value };
+      const where = props.usb ? { usb: props.usb, title: props.usb.title } : { path: f.path, title: C.baseName(f.path), size: bytes.value, ...(region ? { carrier: region } : {}) };
       if (!opened.ok) {
-        C.rememberContainer({ key: props.usb ? props.usb.key : C.fileKey(f.path), kind: props.usb ? 'usb' : 'file', path: f.path, name: where.title, size: bytes.value, format: format.value });
+        C.rememberContainer({ key: props.usb ? props.usb.key : C.fileKey(f.path), kind: props.usb ? 'usb' : 'file', path: f.path, name: where.title, size: bytes.value, format: format.value, ...(region ? { carrier: true } : {}) });
         C.inform('تم الإنشاء', 'تم الإنشاء، لكن تعذّر فتحه الآن: ' + opened.error);
         C.back();
         return;
       }
       const s = await addSession(opened.json.handle, where);
-      C.toast(props.usb ? 'شُفّر القرص وفُتح' : 'أُنشئت الحاوية وفُتحت', 'ok');
+      C.toast(props.usb ? 'شُفّر القرص وفُتح' : disguised.value ? `أُنشئت الحاوية مموّهة («${C.baseName(f.path)}») وفُتحت` : 'أُنشئت الحاوية وفُتحت', 'ok');
       if (f.fill === 1 && !f.hidden) startFill(s);
       C.replace('Vault', { handle: s.handle, path: '/' });
     }
@@ -170,7 +246,7 @@ export const NewVolume = {
     // QsCrypt: the eight VeraCrypt ciphers, the original cascade first and recommended.
     const QS_EAS = [5, 1, 2, 3, 4, 6, 7, 8].map((v) => ({ value: v, label: (EAS.find((e) => e.value === v) || {}).label + (v === 5 ? ' (الافتراضية)' : '') }));
     const KDFS = [{ value: 'normal', label: 'عادي · 64MB · موصى به' }, { value: 'strong', label: 'قوي · 256MB' }, { value: 'max', label: 'أقصى · 1GB' }];
-    return { QS_EAS, KDFS, ALGO, marked, props, step, target, format, vc, qs, bl, f, prot, maxHidden, busy, err, bytes, fsChoice, problems, create, cancel, next, choose, s1, sizeText, fillText, EAS, VC_PRFS, TC_PRFS, SIZES, METHODS, MIB, summary, C, S };
+    return { LOOKS, disguised, setLook, pickCover, lookHint, QS_EAS, KDFS, ALGO, marked, props, step, target, format, vc, qs, bl, f, prot, maxHidden, busy, err, bytes, fsChoice, problems, create, cancel, next, choose, s1, sizeText, fillText, EAS, VC_PRFS, TC_PRFS, SIZES, METHODS, MIB, summary, C, S };
   },
   template: `<div class="scroll" style="padding-top:12px">
     <div class="head">
@@ -203,6 +279,14 @@ export const NewVolume = {
         <template v-if="!props.usb">
           <label class="lbl">مكان الحفظ</label>
           <button class="field select" style="width:100%" @click="choose"><span class="v" :class="{muted: !f.path}"><span class="ltr">{{ f.path || 'اختر مكاناً واسماً…' }}</span></span><span class="t-label brass">{{ f.path ? 'تغيير…' : 'اختيار…' }}</span></button>
+          <template v-if="qs">
+            <label class="lbl">التمويه</label>
+            <div class="looks newlooks">
+              <button v-for="l in LOOKS" :key="l.value" type="button" class="look" :class="{on: f.look === l.value}" @click="setLook(l.value)"><i class="ic s20" :class="'i-' + l.icon"></i><span>{{ l.label }}</span><span class="t-mono">{{ l.ext }}</span></button>
+            </div>
+            <button v-if="f.look === 'carrier'" class="field select" style="width:100%;margin-top:8px" @click="pickCover"><span class="v"><i class="ic s16 i-mask" style="vertical-align:-3px;color:var(--brass)"></i> <span dir="auto">{{ f.cover ? C.baseName(f.cover) : 'اختر فيديو أو صورة أو PDF…' }}</span></span><span class="t-label brass">تغيير…</span></button>
+            <div class="t-small" style="margin-top:6px;line-height:1.75">{{ lookHint }}</div>
+          </template>
           <label class="lbl">الحجم</label>
           <qs-chips v-model="f.sizeMb" :options="SIZES"></qs-chips>
           <div v-if="!f.sizeMb" style="display:flex;gap:8px;align-items:center;margin-top:8px"><qs-field v-model="f.custom" mono inputmode="numeric" placeholder="الحجم" style="width:140px"></qs-field><span class="t-small">MB</span></div>
@@ -245,7 +329,7 @@ export const NewVolume = {
           <qs-password v-model="f.hconfirm" :match="f.hpw" placeholder="أعد كتابتها" style="margin-top:8px"></qs-password>
           <div class="grid2"><div><label class="lbl">PIM المخفي</label><qs-field v-model="f.hpim" mono></qs-field></div><div><label class="lbl">مفاتيحه</label><keyfiles v-model="f.hkeyfiles"></keyfiles></div></div>
         </div>
-        <template v-if="qs"><set-row v-if="!props.usb" icon="mask" title="موّهها بعد الإنشاء" sub="امتداد آخر، أو داخل فيديو أو صورة أو PDF يعمل عادياً" v-model="f.disguise"></set-row><div class="grid2" style="margin-top:10px">
+        <template v-if="qs"><div class="grid2" style="margin-top:0">
             <div><label class="lbl">الخوارزمية</label><qs-select v-model="f.qea" :options="QS_EAS"></qs-select></div>
             <div><label class="lbl">قوة اشتقاق المفتاح (Argon2id)</label><qs-select v-model="f.kdf" :options="KDFS"></qs-select></div>
           </div>
