@@ -80,6 +80,9 @@ pub fn call(method: &str, args: &str, blobs: &[Secret], fds: &[i32], progress: &
         }
         "usb.partition" => usb_partition(&c),
         "usb.info" => usb_info(&c),
+        "inplace.probe" => inplace_probe(&c),
+        "inplace.begin" => inplace_begin(&c),
+        "inplace.run" => inplace_run(&c, progress),
         "qsc.inspect" => qsc_inspect(&c),
         "qsc.encrypt" => qsc_encrypt(&c, progress),
         "qsc.decrypt" => qsc_decrypt(&c, progress),
@@ -142,6 +145,9 @@ pub(crate) fn source(c: &Call, want_read_only: bool) -> Result<(Box<dyn Disk>, b
         let start = s.get("start").u64_or(0);
         let size = s.get("size").u64_or(total.saturating_sub(start));
         let ro = want_read_only || dev.info.write_protected;
+        if s.get("inplace").bool_or(false) {
+            return Ok((Box::new(qscrypt_core::inplace::Composite::new(dev.disk.clone(), start, size, ro)?), ro));
+        }
         return Ok((Box::new(DiskView::new(dev.disk.clone(), start, size, ro)?), ro));
     }
     let i = s.get("fd").i64_or(0);
@@ -792,8 +798,14 @@ fn drive_json(handle: i64, shared: &SharedDisk, info: &DriveInfo) -> Result<Stri
     let mut items = Vec::new();
     for p in &parts {
         let mut b = [0u8; 512];
-        let kind = DiskView::new(shared.clone(), p.start, p.size, true).and_then(|mut v| v.read_at(0, &mut b)).map(|_| kind_of(&b)).unwrap_or("unknown");
-        items.push(Obj::new().uint("index", p.index as u64).uint("start", p.start).uint("size", p.size).str("scheme", p.scheme).str("type", &p.type_id).str("name", &p.name).str("kind", kind).end());
+        let mut kind = DiskView::new(shared.clone(), p.start, p.size, true).and_then(|mut v| v.read_at(0, &mut b)).map(|_| kind_of(&b)).unwrap_or("unknown");
+        // Encrypted in place: the header is in the gap before the partition.
+        let mut inplace = "";
+        if let Some(pr) = qscrypt_core::inplace::detect(&mut whole, p.start) {
+            kind = "qscrypt";
+            inplace = if pr.finished() { "done" } else { "running" };
+        }
+        items.push(Obj::new().uint("index", p.index as u64).uint("start", p.start).uint("size", p.size).str("scheme", p.scheme).str("type", &p.type_id).str("name", &p.name).str("kind", kind).str("inplace", inplace).end());
     }
     let whole_kind = if parts.is_empty() { kind_of(&boot) } else { "partitioned" };
     Ok(Obj::new()
@@ -808,6 +820,83 @@ fn drive_json(handle: i64, shared: &SharedDisk, info: &DriveInfo) -> Result<Stri
         .str("kind", whole_kind)
         .raw("partitions", &array(items.into_iter()))
         .end())
+}
+
+// ---------------------------------------------------------------- encrypting a partition in place
+
+/// The drive and partition of `"src": {"usb", "start", "size"}`.
+fn inplace_target(c: &Call) -> Result<(SharedDisk, u64, u64, bool)> {
+    let s = c.args.get("src");
+    let h = s.get("usb").as_i64().ok_or_else(|| Error::invalid("a drive is needed"))?;
+    let reg = usb().lock().unwrap_or_else(|e| e.into_inner());
+    let dev = reg.get(&h).ok_or_else(|| Error::invalid("the USB drive was disconnected"))?;
+    Ok((dev.disk.clone(), s.get("start").u64_or(0), s.get("size").u64_or(0), dev.info.write_protected))
+}
+
+/// Whether a partition can be encrypted in place, or how far it is.
+fn inplace_probe(c: &Call) -> Result<String> {
+    let (disk, start, _size, wp) = inplace_target(c)?;
+    let mut whole = DiskView::whole(disk, true)?;
+    let mut o = Obj::new().bool("ok", true).bool("writeProtected", wp);
+    match qscrypt_core::inplace::reserved_at(start) {
+        Err(_) => o = o.bool("possible", false).str("why", "start"),
+        Ok(_) => match qscrypt_core::inplace::detect(&mut whole, start) {
+            Some(p) => o = o.bool("possible", false).str("why", if p.finished() { "done" } else { "running" }).uint("done", p.bytes_done()).uint("total", p.size),
+            None => {
+                let free = qscrypt_core::inplace::gap_is_free(&mut whole, start)?;
+                o = o.bool("possible", free && !wp).str("why", if wp { "protected" } else if free { "" } else { "gap" });
+            }
+        },
+    }
+    Ok(o.end())
+}
+
+/// Writes the header in the gap before the partition (keys and policies like
+/// a new QsCrypt container). The partition itself changes with inplace.run.
+fn inplace_begin(c: &Call) -> Result<String> {
+    let (disk, start, size, wp) = inplace_target(c)?;
+    if wp {
+        return Err(Error::ReadOnly);
+    }
+    let (recipients, recovery) = qsc_recipients(c)?;
+    let shared = shared_keys(c)?;
+    let pw = c.blob("password").map(Secret::from_slice);
+    let duress = c.blob("duress").map(Secret::from_slice);
+    if pw.is_none() && recipients.is_empty() && shared.is_empty() {
+        return Err(Error::invalid("a password or a contact is needed"));
+    }
+    let o = qsc2::Options {
+        password: pw.as_deref(),
+        duress: duress.as_deref(),
+        recovery: recovery.as_deref(),
+        recipients: &recipients,
+        shared: &shared,
+        signer: None,
+        policy: parse_policy(c.args.get("policy")),
+        params: Params::default(),
+    };
+    let mut whole = DiskView::whole(disk, false)?;
+    if !qscrypt_core::inplace::gap_is_free(&mut whole, start)? {
+        return Err(Error::unsupported("the space before this partition is in use"));
+    }
+    qscrypt_core::inplace::begin(backend(), &mut whole, start, size, &o)?;
+    let mut out = Obj::new().bool("ok", true);
+    if let Some(r) = &recovery {
+        out = out.str("recovery", r);
+    }
+    Ok(out.end())
+}
+
+/// Encrypts from where it stopped; returns when finished, paused (the job
+/// cancelled) or interrupted. Run again to continue.
+fn inplace_run(c: &Call, progress: &mut dyn FnMut(u64, u64) -> bool) -> Result<String> {
+    let (disk, start, _size, wp) = inplace_target(c)?;
+    if wp {
+        return Err(Error::ReadOnly);
+    }
+    let cancel = AtomicBool::new(false);
+    let p = unlock_and(c, |how| qscrypt_core::inplace::run(backend(), disk, start, how, progress, &cancel))?;
+    Ok(Obj::new().bool("ok", true).bool("finished", p.finished()).uint("done", p.bytes_done()).uint("total", p.size).end())
 }
 
 /// The drive again (after creating a volume on it, its partitions changed kind).

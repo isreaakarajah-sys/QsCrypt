@@ -1771,6 +1771,57 @@ mod tests {
     }
 
     #[test]
+    fn a_usb_stick_encrypted_in_place_keeps_its_files() {
+        use qscrypt_core::disk::MemDisk;
+        use qscrypt_core::fs::FsChoice;
+        use qscrypt_core::usb::DriveInfo;
+        let size = 24u64 << 20;
+        let (start, part) = (1u64 << 20, 23u64 << 20);
+        let mut mem = MemDisk::new(size as usize);
+        for (off, bytes) in FsChoice::Fat.plan(part, "STICK", 7).unwrap().patches {
+            let o = (start + off) as usize;
+            mem.data[o..o + bytes.len()].copy_from_slice(&bytes);
+        }
+        let info = DriveInfo { vendor: "T".into(), product: "Stick".into(), revision: "1".into(), block_size: 512, blocks: size / 512, write_protected: false, removable: true };
+        api2::usb().lock().unwrap().insert(9002, api2::Usb { disk: Arc::new(Mutex::new(Box::new(mem))), info });
+        let src = format!(r#""src":{{"usb":9002,"start":{start},"size":{part}}}"#);
+        // A file on the plain stick.
+        let r = api2::call("volume.openPlain", &format!("{{{src}}}"), &[], &[], &mut |_, _| true);
+        assert!(r.contains("\"ok\":true"), "{r}");
+        let h = handle(&r);
+        let photo = pattern(700_000, 3);
+        put(h, "/photo.jpg", &photo);
+        api::close_volume(h);
+        // Can be encrypted in place; begin; run (paused once, then to the end).
+        let r = api2::call("inplace.probe", &format!("{{{src}}}"), &[], &[], &mut |_, _| true);
+        assert!(r.contains("\"possible\":true"), "{r}");
+        let pw = Secret::from_slice(b"stick pw");
+        let r = api2::call("inplace.begin", &format!("{{{src},\"password\":0}}"), &[pw.clone()], &[], &mut |_, _| true);
+        assert!(r.contains("\"ok\":true"), "{r}");
+        let mut n = 0;
+        let r = api2::call("inplace.run", &format!("{{{src},\"password\":0}}"), &[pw.clone()], &[], &mut |_, _| { n += 1; n < 5 });
+        assert!(r.contains("\"finished\":false"), "{r}");
+        let r = api2::call("inplace.probe", &format!("{{{src}}}"), &[], &[], &mut |_, _| true);
+        assert!(r.contains("\"why\":\"running\""), "{r}");
+        let r = api2::call("inplace.run", &format!("{{{src},\"password\":0}}"), &[pw.clone()], &[], &mut |_, _| true);
+        assert!(r.contains("\"finished\":true"), "{r}");
+        // Plain, it is now unreadable; as a container, the file is there.
+        let r = api2::call("volume.openPlain", &format!("{{{src}}}"), &[], &[], &mut |_, _| true);
+        assert!(r.contains("\"ok\":false"), "{r}");
+        let isrc = format!(r#""src":{{"usb":9002,"start":{start},"size":{part},"inplace":true}}"#);
+        let r = api2::call("volume.open", &format!("{{{isrc},\"password\":0}}"), &[Secret::from_slice(b"wrong")], &[], &mut |_, _| true);
+        assert!(r.contains("wrong_password"), "{r}");
+        let r = api2::call("volume.open", &format!("{{{isrc},\"password\":0}}"), &[pw], &[], &mut |_, _| true);
+        assert!(r.contains("\"ok\":true") && r.contains("QsCrypt"), "{r}");
+        let h = handle(&r);
+        assert_eq!(get(h, "/photo.jpg"), photo);
+        put(h, "/new.txt", b"added after");
+        assert_eq!(get(h, "/new.txt"), b"added after");
+        api::close_volume(h);
+        api2::usb().lock().unwrap().remove(&9002);
+    }
+
+    #[test]
     fn a_container_carried_by_a_video() {
         let (pc, pv, po, pu) = (tmp("box.qsv"), tmp("clip.mp4"), tmp("clip2.mp4"), tmp("back.qsv"));
         let pw = Secret::from_slice(b"pw");

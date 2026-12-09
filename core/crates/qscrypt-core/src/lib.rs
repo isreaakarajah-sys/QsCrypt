@@ -17,6 +17,7 @@ pub mod disk;
 pub mod error;
 pub mod fs;
 pub mod identity;
+pub mod inplace;
 pub mod json;
 pub mod kdf;
 pub mod link;
