@@ -28,7 +28,7 @@ export const NewVolume = {
     const vc = computed(() => format.value === 'VeraCrypt' || format.value === 'TrueCrypt');
     const qs = computed(() => format.value === 'QsCrypt');
     const bl = computed(() => format.value === 'BitLocker');
-    const f = reactive({
+    const f = reactive({ disguise: false,
       path: '', sizeMb: 1024, custom: '', fs: '', pw: '', confirm: '', pim: '', ea: 1, prf: 1, method: 'xts128', keyfiles: [],
       fill: 1, hidden: false, hiddenMb: '', hpw: '', hconfirm: '', hpim: '', hkeyfiles: [], label: '',
     });
@@ -117,6 +117,14 @@ export const NewVolume = {
       if (key) { busy.value = null; await showRecoveryKey(key, bl.value ? 'القرص' : 'الحاوية'); }
       // The owner's first seal, before anything else changes it.
       if (qs.value && prot.ownerSeal && prot.ownerKey) await C.sealContainer(props.usb ? { usb: props.usb } : { path: f.path }, true);
+      // Disguised right away: the disguise screen, the container closed.
+      if (qs.value && !props.usb && f.disguise) {
+        busy.value = null;
+        C.rememberContainer({ key: C.fileKey(f.path), kind: 'file', path: f.path, name: C.baseName(f.path), size: bytes.value, format: format.value });
+        C.back();
+        C.go('Disguise', { path: f.path, title: 'تمويه حاوية' });
+        return;
+      }
       if (meOnly.value && !prot.includeMe) {
         busy.value = null;
         C.rememberContainer({ key: C.fileKey(f.path), kind: 'file', path: f.path, name: C.baseName(f.path), size: bytes.value, format: format.value });
@@ -234,7 +242,7 @@ export const NewVolume = {
           <qs-field v-model="f.hconfirm" password placeholder="أعد كتابتها" style="margin-top:8px"></qs-field>
           <div class="grid2"><div><label class="lbl">PIM المخفي</label><qs-field v-model="f.hpim" mono></qs-field></div><div><label class="lbl">مفاتيحه</label><keyfiles v-model="f.hkeyfiles"></keyfiles></div></div>
         </div>
-        <template v-if="qs"><algo-card :info="ALGO.qscrypt" kind="التشفير"></algo-card><div class="t-label" style="margin:14px 0 8px">الحماية</div><protection-editor :p="prot"></protection-editor></template>
+        <template v-if="qs"><set-row v-if="!props.usb" icon="mask" title="موّهها بعد الإنشاء" sub="امتداد آخر، أو داخل فيديو أو صورة أو PDF يعمل عادياً" v-model="f.disguise"></set-row><algo-card :info="ALGO.qscrypt" kind="التشفير"></algo-card><div class="t-label" style="margin:14px 0 8px">الحماية</div><protection-editor :p="prot"></protection-editor></template>
       </div>
     </div>
     <div v-if="err" class="note coral" style="margin-top:14px"><i class="ic i-alert"></i><span>{{ err }}</span></div>

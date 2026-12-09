@@ -460,6 +460,13 @@ export const Vault = {
       { label: s.value.mount ? `فتح القرص ${s.value.mount}` : 'ركّب كقرص', icon: 'hdd', action: () => mountSession(s.value) },
       s.value.mount && { label: 'افصل القرص', icon: 'eject', action: () => unmountSession(s.value) },
       { label: 'أدوات الحاوية', icon: 'tools', action: () => C.go('VaultTools', { handle: props.handle, title: s.value.title }) },
+      s.value.path && s.value.info.format === 'QsCrypt' && { label: 'تمويه الحاوية…', icon: 'mask', action: async () => {
+        // Renaming or carrying needs the file closed: lock it, then the disguise screen.
+        if (!(await C.ask('تمويه الحاوية', 'تُقفل الخزنة أولاً، ثم تختار امتداداً آخر أو تخفيها داخل فيديو أو صورة أو PDF.', 'أقفل وتابع', { icon: 'mask' }))) return;
+        const p = s.value.path;
+        await C.closeSession(s.value);
+        C.go('Disguise', { path: p, title: 'تمويه حاوية' });
+      } },
       !s.value.info.readOnly && { label: 'التقاط صورة بالكاميرا', icon: 'camera', action: () => C.go('Camera', { handle: props.handle, path: path.value, title: 'الكاميرا الآمنة' }) },
       { sep: true },
       { label: 'ترتيب بالاسم', icon: S.prefs.sortBy === 'name' ? 'check' : 'dot', action: () => setSort('name') },

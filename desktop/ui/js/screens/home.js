@@ -4,7 +4,7 @@ import { ref, computed } from '../vendor/vue.esm-browser.prod.js';
 import * as C from '../core.js';
 import { S, invoke } from '../core.js';
 import { openMenu } from '../ui.js';
-import { changeExtension, carryIn, takeOut, carrierOf } from './disguise.js';
+import { carrierOf } from './disguise.js';
 
 const FORMAT_TAG = { VeraCrypt: 'VeraCrypt', TrueCrypt: 'TrueCrypt', BitLocker: 'BitLocker', QsCrypt: 'QsCrypt', Plain: 'بدون تشفير' };
 
@@ -77,9 +77,7 @@ export const Home = {
       { label: openKeys.value.has(c.key) ? 'تصفّح' : 'فتح', icon: 'unlock', action: () => openOne(c) },
       c.path && { label: 'إظهار في المستكشف', icon: 'folder', action: () => invoke('reveal', { path: c.path }).catch(() => C.fail('الملف غير موجود في مكانه')) },
       c.path && { label: 'نسخ المسار', icon: 'copy', action: () => C.copyText(c.path) },
-      c.path && { label: 'تغيير الامتداد…', icon: 'mask', action: () => changeExtension(c) },
-      c.path && !c.carrier && { label: 'تمويه داخل فيديو أو صورة أو PDF…', icon: 'mask', action: () => carryIn(c) },
-      c.path && c.carrier && { label: 'إخراج الحاوية من الملف…', icon: 'export', action: () => takeOut(c) },
+      c.path && { label: 'تمويه…', icon: 'mask', action: () => C.go('Disguise', { path: c.path, title: 'تمويه حاوية' }) },
       S.favorites[c.key] && S.favorites[c.key].hello && { label: 'إلغاء الفتح بـ Windows Hello', icon: 'finger', action: () => { delete S.favorites[c.key]; C.saveProfile(); C.toast('لن تُفتح بـ Windows Hello بعد الآن'); } },
       { sep: true },
       { label: 'إزالة من القائمة', icon: 'close', action: async () => { if (await C.ask('إزالة من القائمة؟', `تُزال «${c.name}» من القائمة فقط. الحاوية نفسها لا تُحذف.`, 'إزالة')) C.forgetContainer(c.key); } },

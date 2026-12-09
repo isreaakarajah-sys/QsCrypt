@@ -22,8 +22,9 @@ import { CardView, ReplyView, QrImg } from './screens/card.js';
 import { UnlockAnim } from './screens/unlockanim.js';
 import { SecureView } from './screens/secureview.js';
 import { InPlace } from './screens/inplace.js';
+import { DisguiseView } from './screens/disguise.js';
 
-const VIEWS = { Unlock, Vault, Viewer, NewVolume, AttemptsLog, LockSettings, About, Identity, Link, QscEncrypt, QscOpen, Stego, Messages, Bench, BackupView, VaultTools, Camera, Card: CardView, Reply: ReplyView, InPlace };
+const VIEWS = { Unlock, Vault, Viewer, NewVolume, AttemptsLog, LockSettings, About, Identity, Link, QscEncrypt, QscOpen, Stego, Messages, Bench, BackupView, VaultTools, Camera, Card: CardView, Reply: ReplyView, InPlace, Disguise: DisguiseView };
 const TABS = { home: Home, drives: Drives, contacts: Contacts, tools: Tools, settings: Settings };
 const RAIL = [
   ['home', 'vault', 'خزناتي'],
