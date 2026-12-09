@@ -389,7 +389,11 @@ fn check(c: &Call, progress: &mut dyn FnMut(u64, u64) -> bool) -> Result<String>
         if repair && v.protected {
             return Err(Error::invalid("repairs are not available while the hidden volume is protected"));
         }
-        let mut r = v.fs.check(repair)?;
+        let checked = v.fs.check(repair);
+        if repair {
+            api::touched(h);
+        }
+        let mut r = checked?;
         let mut unreadable = 0u64;
         if deep {
             // Read every file to the end: finds sectors the drive cannot read.
@@ -741,6 +745,8 @@ fn copy(c: &Call, progress: &mut dyn FnMut(u64, u64) -> bool) -> Result<String> 
         return Err(Error::invalid("cannot copy a folder into itself"));
     }
     let _one_at_a_time = COPY.lock().unwrap_or_else(|e| e.into_inner());
+    // Declared after the lock guards' owners: runs once the copy is over.
+    let _touch = api::Touch(to);
     let mut items = Vec::new();
     {
         let mut v = lock(&src);
@@ -1200,6 +1206,47 @@ mod tests {
 
     fn pattern(n: usize, seed: u8) -> Vec<u8> {
         (0..n).map(|i| (i as u32).wrapping_mul(2654435761).rotate_left(seed as u32) as u8 ^ seed).collect()
+    }
+
+    #[test]
+    fn change_counter_and_bounded_wait() {
+        let (pa, a) = volume("gen.hc", 8, "fat");
+        let (pb, b) = volume("gen2.hc", 8, "fat");
+        let g = api::generation(a);
+        let start = g.load(std::sync::atomic::Ordering::SeqCst);
+        // Reads leave it; every change moves it.
+        let _ = api::list(a, "/");
+        assert_eq!(g.load(std::sync::atomic::Ordering::SeqCst), start);
+        assert!(api::mkdir(a, "/d").contains("\"ok\":true"));
+        let after_mkdir = g.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(after_mkdir > start);
+        api::change_fs_waiting(a, &["/d/x"], &mut || true, |fs| fs.mkdir("/d/x")).unwrap();
+        let after_mount = g.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(after_mount > after_mkdir);
+        // A copy into the vault moves it too.
+        put(b, "/f.bin", b"abc");
+        let r = api2::call("fs.copy", &format!("{{\"from\":{b},\"path\":\"/f.bin\",\"to\":{a},\"dest\":\"/\"}}"), &[], &[], &mut |_, _| true);
+        assert!(r.contains("\"ok\":true"), "{r}");
+        assert!(g.load(std::sync::atomic::Ordering::SeqCst) > after_mount);
+
+        // While the vault is held elsewhere, a mount's wait gives up as told.
+        let v = api::vault(a).unwrap();
+        let held = v.lock().unwrap();
+        let mut asked = 0;
+        let r = api::with_fs_waiting(a, &mut || {
+            asked += 1;
+            asked < 3
+        }, |fs| fs.list("/"));
+        assert!(matches!(&r, Err(e) if api::is_busy(e)));
+        assert_eq!(asked, 3);
+        assert!(api::check_writable(a, "/f.bin", &mut || false).is_err_and(|e| api::is_busy(&e)));
+        drop(held);
+        assert!(api::with_fs_waiting(a, &mut || false, |fs| fs.list("/")).is_ok());
+
+        api::close_volume(a);
+        api::close_volume(b);
+        let _ = std::fs::remove_file(pa);
+        let _ = std::fs::remove_file(pb);
     }
 
     #[test]

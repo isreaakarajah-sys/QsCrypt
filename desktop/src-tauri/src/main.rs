@@ -41,9 +41,12 @@ mod drives {
 /// Built without drive letters: the same commands, always refusing.
 #[cfg(not(all(windows, feature = "mount")))]
 mod mount {
-    #[tauri::command]
-    pub fn mount_status() -> serde_json::Value {
+    pub fn current_status() -> serde_json::Value {
         serde_json::json!({ "available": false, "version": 0, "driver": 0, "letters": [], "mounted": {} })
+    }
+    #[tauri::command]
+    pub async fn mount_status() -> Result<serde_json::Value, String> {
+        Ok(current_status())
     }
     #[tauri::command]
     pub async fn mount_vault(handle: i64, letter: Option<String>, read_only: bool) -> Result<String, String> {
@@ -56,9 +59,9 @@ mod mount {
         Ok(())
     }
     #[tauri::command]
-    pub fn mount_open(handle: i64) -> bool {
+    pub async fn mount_open(handle: i64) -> Result<bool, String> {
         let _ = handle;
-        false
+        Ok(false)
     }
 }
 
@@ -391,7 +394,7 @@ struct AppInfo {
 #[tauri::command]
 async fn app_info(app: AppHandle) -> AppInfo {
     let (dokany, dokany_version) = {
-        let s = serde_json::to_value(mount::mount_status()).unwrap_or_default();
+        let s = engine::blocking(|| serde_json::to_value(mount::current_status()).unwrap_or_default()).await.unwrap_or_default();
         (s["available"].as_bool().unwrap_or(false), s["version"].as_u64().unwrap_or(0) as u32)
     };
     let hello = engine::blocking(hello::available).await.unwrap_or(false);

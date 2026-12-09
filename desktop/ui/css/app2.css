@@ -196,3 +196,9 @@ html:not(.fonts) .splash .verse .txt { font-size: 28px; }
 .digits-field input { font: 500 24px/1 var(--f-mono); letter-spacing: 3px; direction: ltr; text-align: center; }
 .link-code.ltr { direction: ltr; unicode-bidi: isolate; white-space: nowrap; }
 .ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* The drive of a vault while it waits for the app (mount busy). */
+.btn.drive-busy { border-color: var(--brass); }
+.btn .busy-dot { display: inline-flex; align-items: center; gap: 5px; margin-inline-start: 6px; font-size: 11px; color: var(--brass-hi); }
+.btn .busy-dot::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--brass); animation: busy-pulse 1s ease-in-out infinite; }
+@keyframes busy-pulse { 50% { opacity: .25; transform: scale(.7); } }

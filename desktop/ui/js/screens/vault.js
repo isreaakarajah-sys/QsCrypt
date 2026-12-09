@@ -456,7 +456,7 @@ export const Vault = {
       <div class="nm">{{ s.title }} <span v-if="s.info.readOnly" class="tag outline">للقراءة فقط</span> <span v-if="s.info.hidden" class="tag mint">مخفية</span> <span v-if="s.info.protected" class="tag mint">المخفي محمي</span></div>
       <div class="t-mono">{{ fmtLine }}</div>
     </div>
-    <button v-if="s.mount" class="btn secondary sm" @click="mountSession(s)" title="فتح في المستكشف"><i class="ic i-hdd"></i>{{ s.mount }}</button>
+    <button v-if="s.mount" class="btn secondary sm" :class="{ 'drive-busy': s.mountBusy }" @click="mountSession(s)" :title="s.mountBusy ? 'القرص مشغول: QsCrypt يعمل على الخزنة الآن، والمستكشف ينتظر انتهاءه' : 'فتح في المستكشف'"><i class="ic i-hdd"></i>{{ s.mount }}<span v-if="s.mountBusy" class="busy-dot">مشغول</span></button>
     <button v-else class="btn ghost sm" @click="mountSession(s)"><i class="ic i-hdd"></i>ركّب كقرص</button>
     <div style="text-align:left">
       <div class="usage"><i :style="{width: pct + '%'}"></i></div>

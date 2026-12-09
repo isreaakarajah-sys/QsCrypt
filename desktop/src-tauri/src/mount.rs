@@ -13,9 +13,22 @@
 //! when the program flushes or closes the file, so nothing unencrypted
 //! ever reaches a disk.
 //!
-//! Long callbacks (a big file going back into the vault, or waiting while
-//! the app imports into the same vault) tell Dokany they are alive, since
-//! Dokany unmounts a drive whose requests time out.
+//! Long callbacks (a big file going back into the vault) tell Dokany they
+//! are alive, since Dokany unmounts a drive whose requests time out.
+//!
+//! The app and the drive share one lock per vault. While the app holds it
+//! (a long import, a copy, a search), Explorer must not wait with it: that
+//! froze Explorer and the taskbar for as long as the import ran. So:
+//! - folder listings, file details and free space are kept in memory and
+//!   stay valid until the vault's change counter moves, so browsing rarely
+//!   needs the lock at all (and while the vault is busy, the last known
+//!   listing is shown);
+//! - every wait for the lock is bounded; past it Windows gets "device busy"
+//!   instead of an endless wait, and the app shows that the drive is busy;
+//! - a file whose new content cannot go back into the vault yet, when its
+//!   program closes it, goes back in the background as soon as it can;
+//! - the drive is a fixed disk, not a removable one, so Windows does not
+//!   start AutoPlay on it (which reads through every file at mount).
 //!
 //! Structures follow dokan.h of Dokany 2.x (minimum version 2.0.0).
 
@@ -34,6 +47,7 @@ use std::io::{self, Read};
 use std::os::windows::fs::{FileExt, OpenOptionsExt};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
 use std::time::{Duration, Instant};
 
@@ -45,6 +59,7 @@ const fn nt(v: u32) -> Ntstatus {
 }
 
 const STATUS_SUCCESS: Ntstatus = 0;
+const STATUS_DEVICE_BUSY: Ntstatus = nt(0x8000_0011);
 const STATUS_INVALID_PARAMETER: Ntstatus = nt(0xC000_000D);
 const STATUS_ACCESS_DENIED: Ntstatus = nt(0xC000_0022);
 const STATUS_OBJECT_NAME_INVALID: Ntstatus = nt(0xC000_0033);
@@ -77,10 +92,21 @@ const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
 const FILE_ATTRIBUTE_ARCHIVE: u32 = 0x20;
 
 const DOKAN_OPTION_WRITE_PROTECT: u32 = 1 << 3;
-const DOKAN_OPTION_REMOVABLE: u32 = 1 << 5;
 
 /// Milliseconds Dokany waits for one request; long ones extend it.
 const TIMEOUT_MS: u32 = 120_000;
+/// How long a request waits for the vault while the app uses it, before
+/// Windows is told the device is busy. Browsing is answered from memory
+/// when it can be, so it waits least.
+const WAIT_BROWSE: Duration = Duration::from_millis(1500);
+const WAIT_READ: Duration = Duration::from_secs(5);
+const WAIT_CHANGE: Duration = Duration::from_secs(10);
+/// A closed file then goes back into the vault in the background.
+const WAIT_COMMIT: Duration = Duration::from_secs(2);
+/// Waits longer than this show "drive busy" in the app.
+const BUSY_SHOWN: Duration = Duration::from_millis(300);
+/// Entries kept in memory per mounted vault before starting over.
+const CACHE_MAX: usize = 50_000;
 /// Spools larger than this move from memory to an encrypted temporary file.
 const MEM_SPOOL: u64 = 64 << 20;
 /// Bytes of a vault kept free by the "disk full" check (cluster rounding).
@@ -500,8 +526,56 @@ struct MountCtx {
     kind: String,
     max_file: u64,
     files: Mutex<HashMap<String, Shared>>,
-    /// (when, total, free): Explorer asks for free space very often.
-    space: Mutex<Option<(Instant, u64, u64)>>,
+    /// The vault's change counter (from the engine): what `cache` holds is
+    /// current while the counter still has the value it was read with.
+    generation: Arc<AtomicU64>,
+    cache: Mutex<Cache>,
+    /// When "busy" was last reported (ms after `born`): once a second at most.
+    busy_note: AtomicU64,
+    born: Instant,
+}
+
+/// Folder listings, file details and free space of a mounted vault, as they
+/// were at change counter `gen`. Older than the counter, they are only
+/// shown while the vault is busy.
+#[derive(Default)]
+struct Cache {
+    gen: u64,
+    /// Lower-case folder path -> its entries.
+    dirs: HashMap<String, Arc<Vec<DirEntry>>>,
+    /// Lower-case path -> its entry, None when it does not exist (Explorer
+    /// and other programs look for desktop.ini, autorun.inf... constantly).
+    stats: HashMap<String, Option<DirEntry>>,
+    /// (total, free)
+    space: Option<(u64, u64)>,
+}
+
+impl Cache {
+    /// Makes room for data read at counter `g`; false if it is already older
+    /// than what the cache holds.
+    fn adopt(&mut self, g: u64) -> bool {
+        if g < self.gen {
+            return false;
+        }
+        if g > self.gen || self.dirs.len() + self.stats.len() > CACHE_MAX {
+            self.dirs.clear();
+            self.stats.clear();
+            self.space = None;
+            self.gen = g;
+        }
+        true
+    }
+
+    /// (entry or None for missing, current) of a lower-case path.
+    fn stat(&self, k: &str, now: u64) -> Option<(Option<DirEntry>, bool)> {
+        let fresh = self.gen == now;
+        if let Some(e) = self.stats.get(k) {
+            return Some((e.clone(), fresh));
+        }
+        let (parent, name) = split(k);
+        let list = self.dirs.get(&parent)?;
+        Some((list.iter().find(|e| e.name.to_lowercase() == name).cloned(), fresh))
+    }
 }
 
 struct Mount {
@@ -581,6 +655,9 @@ fn join(dir: &str, name: &str) -> String {
 }
 
 fn status(e: &Error) -> Ntstatus {
+    if qscrypt_ffi::is_busy(e) {
+        return STATUS_DEVICE_BUSY;
+    }
     match e.code() {
         "not_found" => STATUS_OBJECT_NAME_NOT_FOUND,
         "exists" => STATUS_OBJECT_NAME_COLLISION,
@@ -596,6 +673,15 @@ fn status(e: &Error) -> Ntstatus {
 
 unsafe fn ctx<'a>(info: Info) -> &'a MountCtx {
     &*((*(*info).dokan_options).global_context as *const MountCtx)
+}
+
+/// The context as an `Arc` of its own, for work that outlives the request.
+unsafe fn ctx_arc(info: Info) -> Arc<MountCtx> {
+    let p = (*(*info).dokan_options).global_context as *const MountCtx;
+    // SAFETY: made by Arc::as_ptr of the Arc that `Mount` keeps alive while
+    // Dokany can call us; the count goes up before the new Arc exists.
+    Arc::increment_strong_count(p);
+    Arc::from_raw(p)
 }
 
 unsafe fn state<'a>(info: Info) -> Option<&'a HandleState> {
@@ -622,33 +708,130 @@ fn hash(s: &str) -> u64 {
 }
 
 impl MountCtx {
-    fn read<T>(&self, beat: &Beat, f: impl FnOnce(&mut dyn FileSystem) -> Result<T, Error>) -> Result<T, Error> {
-        qscrypt_ffi::with_fs_waiting(self.vault, &mut || beat.tick(), f)
+    /// What the engine calls while the vault is held by someone else: keeps
+    /// Dokany patient, reports "busy" to the app, and gives up after `patience`.
+    fn waiter<'a>(&'a self, beat: &'a Beat, patience: Duration) -> impl FnMut() -> bool + 'a {
+        let start = Instant::now();
+        move || {
+            beat.tick();
+            let waited = start.elapsed();
+            if waited >= BUSY_SHOWN {
+                self.note_busy();
+            }
+            waited < patience
+        }
     }
 
+    fn note_busy(&self) {
+        // +1000: the first report is never throttled.
+        let now = self.born.elapsed().as_millis() as u64 + 1000;
+        let last = self.busy_note.load(Ordering::Relaxed);
+        if now.saturating_sub(last) >= 1000 && self.busy_note.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+            notify("busy", &self.vault.to_string());
+        }
+    }
+
+    fn read<T>(&self, beat: &Beat, patience: Duration, f: impl FnOnce(&mut dyn FileSystem) -> Result<T, Error>) -> Result<T, Error> {
+        qscrypt_ffi::with_fs_waiting(self.vault, &mut self.waiter(beat, patience), f)
+    }
+
+    /// [read], with the change counter as it was while the lock was held.
+    fn read_tagged<T>(&self, beat: &Beat, f: impl FnOnce(&mut dyn FileSystem) -> Result<T, Error>) -> Result<(T, u64), Error> {
+        let generation = &self.generation;
+        self.read(beat, WAIT_BROWSE, |fs| {
+            let g = generation.load(Ordering::SeqCst);
+            f(fs).map(|x| (x, g))
+        })
+    }
+
+    fn cache(&self) -> MutexGuard<'_, Cache> {
+        self.cache.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn now(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+
+    /// A change; the engine moves the change counter, so what is kept in
+    /// memory is read again afterwards.
     fn change<T>(&self, paths: &[&str], beat: &Beat, f: impl FnOnce(&mut dyn FileSystem) -> Result<T, Error>) -> Result<T, Error> {
-        let r = qscrypt_ffi::change_fs_waiting(self.vault, paths, &mut || beat.tick(), f);
-        *self.space.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        r
+        qscrypt_ffi::change_fs_waiting(self.vault, paths, &mut self.waiter(beat, WAIT_CHANGE), f)
     }
 
     fn stat(&self, path: &str, beat: &Beat) -> Result<DirEntry, Error> {
         if path == "/" {
             return Ok(DirEntry { name: String::new(), is_dir: true, size: 0, modified: 0 });
         }
-        self.read(beat, |fs| fs.stat(path))
+        let k = key(path);
+        let known = self.cache().stat(&k, self.now());
+        if let Some((e, true)) = known {
+            return e.ok_or(Error::NotFound);
+        }
+        let r = self.read_tagged(beat, |fs| match fs.stat(path) {
+            Ok(e) => Ok(Some(e)),
+            Err(Error::NotFound) => Ok(None),
+            Err(e) => Err(e),
+        });
+        match r {
+            Ok((e, g)) => {
+                let mut c = self.cache();
+                if c.adopt(g) {
+                    c.stats.insert(k, e.clone());
+                }
+                e.ok_or(Error::NotFound)
+            }
+            // Busy: what was true a moment ago rather than nothing.
+            Err(e) if qscrypt_ffi::is_busy(&e) => match known {
+                Some((old, _)) => old.ok_or(Error::NotFound),
+                None => Err(e),
+            },
+            Err(e) => Err(e),
+        }
     }
 
-    /// (total, free), at most two seconds old.
-    fn space(&self, beat: &Beat) -> Result<(u64, u64), Error> {
-        if let Some((t, total, free)) = *self.space.lock().unwrap_or_else(|e| e.into_inner()) {
-            if t.elapsed() < Duration::from_secs(2) {
-                return Ok((total, free));
-            }
+    fn list(&self, path: &str, beat: &Beat) -> Result<Arc<Vec<DirEntry>>, Error> {
+        let k = key(path);
+        let known = {
+            let c = self.cache();
+            c.dirs.get(&k).map(|l| (l.clone(), c.gen == self.now()))
+        };
+        if let Some((l, true)) = &known {
+            return Ok(l.clone());
         }
-        let (total, free) = self.read(beat, |fs| Ok((fs.total_bytes(), fs.free_bytes()?)))?;
-        *self.space.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), total, free));
-        Ok((total, free))
+        match self.read_tagged(beat, |fs| fs.list(path)) {
+            Ok((v, g)) => {
+                let v = Arc::new(v);
+                let mut c = self.cache();
+                if c.adopt(g) {
+                    c.dirs.insert(k, v.clone());
+                }
+                Ok(v)
+            }
+            Err(e) if qscrypt_ffi::is_busy(&e) => known.map(|(l, _)| l).ok_or(e),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// (total, free)
+    fn space(&self, beat: &Beat) -> Result<(u64, u64), Error> {
+        let known = {
+            let c = self.cache();
+            c.space.map(|s| (s, c.gen == self.now()))
+        };
+        if let Some((s, true)) = known {
+            return Ok(s);
+        }
+        match self.read_tagged(beat, |fs| Ok((fs.total_bytes(), fs.free_bytes()?))) {
+            Ok((s, g)) => {
+                let mut c = self.cache();
+                if c.adopt(g) {
+                    c.space = Some(s);
+                }
+                Ok(s)
+            }
+            Err(e) if qscrypt_ffi::is_busy(&e) => known.map(|(s, _)| s).ok_or(e),
+            Err(e) => Err(e),
+        }
     }
 
     fn open_file(&self, path: &str, beat: &Beat) -> Shared {
@@ -658,8 +841,9 @@ impl MountCtx {
             .clone()
     }
 
-    /// Writes a spool back into the vault.
-    fn commit(&self, of: &mut OpenFile, beat: &Beat) -> Ntstatus {
+    /// Writes a spool back into the vault, waiting for it up to `patience`
+    /// (STATUS_DEVICE_BUSY then, and the spool stays as it is).
+    fn commit(&self, of: &mut OpenFile, beat: &Beat, patience: Duration) -> Ntstatus {
         if !of.dirty || of.deleted {
             return STATUS_SUCCESS;
         }
@@ -669,7 +853,7 @@ impl MountCtx {
         };
         let len = spool.len;
         let path = of.path.clone();
-        let r = self.change(&[&path], beat, |fs| {
+        let r = qscrypt_ffi::change_fs_waiting(self.vault, &[&path], &mut self.waiter(beat, patience), |fs| {
             let mut rd = SpoolReader { spool, pos: 0 };
             fs.write_file(&path, &mut rd, len, true, &mut |_| {
                 beat.tick();
@@ -682,6 +866,7 @@ impl MountCtx {
                 of.base = len;
                 STATUS_SUCCESS
             }
+            Err(e) if qscrypt_ffi::is_busy(&e) => STATUS_DEVICE_BUSY,
             Err(e) => {
                 notify("write_failed", &format!("{}|{}|{}", self.vault, path, e.code()));
                 status(&e)
@@ -695,7 +880,12 @@ impl MountCtx {
         if of.spool.is_some() {
             return Ok(());
         }
-        let size = self.stat(&of.path, beat).map(|e| e.size).unwrap_or(0);
+        // Never "empty" because the vault was busy: that would lose the file.
+        let size = match self.stat(&of.path, beat) {
+            Ok(e) => e.size,
+            Err(Error::NotFound) => 0,
+            Err(e) => return Err(status(&e)),
+        };
         let mut s = Spool::empty();
         if size > MEM_SPOOL {
             s.to_disk().map_err(|_| STATUS_IO_DEVICE_ERROR)?;
@@ -705,7 +895,7 @@ impl MountCtx {
         let path = of.path.clone();
         while off < size {
             let want = ((size - off) as usize).min(buf.len());
-            let n = self.read(beat, |fs| fs.read_range(&path, off, &mut buf[..want])).map_err(|e| status(&e))?;
+            let n = self.read(beat, WAIT_READ, |fs| fs.read_range(&path, off, &mut buf[..want])).map_err(|e| status(&e))?;
             if n == 0 {
                 break;
             }
@@ -758,6 +948,40 @@ impl MountCtx {
     }
 }
 
+/// A closed file whose content could not go back into the vault yet (the app
+/// holds it): retried in the background, without holding the file between
+/// tries, so Explorer can still read it (from its spool) meanwhile.
+fn commit_later(c: Arc<MountCtx>, f: Shared) {
+    std::thread::spawn(move || {
+        let beat = Beat::none();
+        loop {
+            {
+                let mut of = lock(&f, &beat);
+                if of.refs > 0 {
+                    // Opened again: its handles write it back when closed.
+                    return;
+                }
+                if c.commit(&mut of, &beat, Duration::from_millis(200)) != STATUS_DEVICE_BUSY {
+                    of.spool = None;
+                    of.dirty = false;
+                    let k = key(&of.path);
+                    drop(of);
+                    let mut map = lock(&c.files, &beat);
+                    if map.get(&k).is_some_and(|x| Arc::ptr_eq(x, &f)) && lock(&f, &beat).refs == 0 {
+                        map.remove(&k);
+                    }
+                    return;
+                }
+            }
+            // Unmounted meanwhile: the unmount wrote every open file back.
+            if Arc::strong_count(&c) == 1 {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    });
+}
+
 // ---------------------------------------------------------------- Dokan callbacks
 
 unsafe extern "system" fn zw_create_file(name: Name, _sec: *mut c_void, access: u32, _attrs: u32, _share: u32, disposition: u32, options: u32, info: Info) -> Ntstatus {
@@ -767,6 +991,11 @@ unsafe extern "system" fn zw_create_file(name: Name, _sec: *mut c_void, access: 
         let path = path_of(name);
         let wants_write = access & WRITE_ACCESS != 0 || matches!(disposition, FILE_SUPERSEDE | FILE_CREATE | FILE_OVERWRITE | FILE_OVERWRITE_IF);
         let found = c.stat(&path, &beat);
+        if let Err(e) = &found {
+            if qscrypt_ffi::is_busy(e) {
+                return STATUS_DEVICE_BUSY;
+            }
+        }
         let exists = found.is_ok();
         let is_dir = found.as_ref().map(|e| e.is_dir).unwrap_or(false);
         let dir_handle = |info: Info| {
@@ -816,8 +1045,12 @@ unsafe extern "system" fn zw_create_file(name: Name, _sec: *mut c_void, access: 
                 }
                 _ => return STATUS_INVALID_PARAMETER,
             }
-            if wants_write && qscrypt_ffi::check_writable(c.vault, &path, &mut || beat.tick()).is_err() {
-                return STATUS_ACCESS_DENIED;
+            if wants_write {
+                match qscrypt_ffi::check_writable(c.vault, &path, &mut c.waiter(&beat, WAIT_CHANGE)) {
+                    Ok(()) => {}
+                    Err(e) if qscrypt_ffi::is_busy(&e) => return STATUS_DEVICE_BUSY,
+                    Err(_) => return STATUS_ACCESS_DENIED,
+                }
             }
         } else {
             match disposition {
@@ -881,8 +1114,9 @@ unsafe extern "system" fn cleanup(name: Name, info: Info) {
         }
         if h.write {
             if let Some(f) = &h.file {
+                // Busy: close_file tries again, then hands it to the background.
                 let mut of = lock(f, &beat);
-                c.commit(&mut of, &beat);
+                c.commit(&mut of, &beat, BUSY_SHOWN);
             }
         }
         STATUS_SUCCESS
@@ -909,7 +1143,11 @@ unsafe extern "system" fn close_file(_name: Name, info: Info) {
             if of.refs > 0 {
                 return STATUS_SUCCESS;
             }
-            c.commit(&mut of, &beat);
+            if c.commit(&mut of, &beat, WAIT_COMMIT) == STATUS_DEVICE_BUSY {
+                drop(of);
+                commit_later(ctx_arc(info), f.clone());
+                return STATUS_SUCCESS;
+            }
             // Frees the memory, or deletes the temporary file.
             of.spool = None;
             of.dirty = false;
@@ -945,7 +1183,7 @@ unsafe extern "system" fn read_file(name: Name, buffer: *mut c_void, len: u32, r
         }
         let mut done = 0usize;
         while done < buf.len() {
-            match c.read(&beat, |fs| fs.read_range(&path, off + done as u64, &mut buf[done..])) {
+            match c.read(&beat, WAIT_READ, |fs| fs.read_range(&path, off + done as u64, &mut buf[done..])) {
                 Ok(0) => break,
                 Ok(n) => done += n,
                 Err(e) => {
@@ -1023,7 +1261,11 @@ unsafe extern "system" fn flush_file_buffers(_name: Name, info: Info) -> Ntstatu
         match state(info).and_then(|h| h.file.as_ref()) {
             Some(f) => {
                 let mut of = lock(f, &beat);
-                c.commit(&mut of, &beat)
+                match c.commit(&mut of, &beat, WAIT_COMMIT) {
+                    // Still in the spool; it goes in when the file is closed.
+                    STATUS_DEVICE_BUSY => STATUS_SUCCESS,
+                    st => st,
+                }
             }
             None => STATUS_SUCCESS,
         }
@@ -1073,7 +1315,7 @@ unsafe extern "system" fn find_files(name: Name, fill: FillFindData, info: Info)
         let c = ctx(info);
         let beat = Beat::new(info);
         let path = path_of(name);
-        let entries = match c.read(&beat, |fs| fs.list(&path)) {
+        let entries = match c.list(&path, &beat) {
             Ok(v) => v,
             Err(e) => return status(&e),
         };
@@ -1082,7 +1324,7 @@ unsafe extern "system" fn find_files(name: Name, fill: FillFindData, info: Info)
             let map = lock(&c.files, &beat);
             map.iter().filter_map(|(k, f)| f.try_lock().ok().and_then(|of| of.spool.as_ref().map(|s| (k.clone(), s.len)))).collect()
         };
-        for e in entries {
+        for e in entries.iter() {
             let size = if e.is_dir { 0 } else { open.get(&key(&join(&path, &e.name))).copied().unwrap_or(e.size) };
             let t = filetime(e.modified);
             let attributes = if e.is_dir {
@@ -1133,10 +1375,10 @@ unsafe extern "system" fn delete_file(name: Name, info: Info) -> Ntstatus {
         match c.stat(&path, &beat) {
             Ok(e) if e.is_dir => STATUS_ACCESS_DENIED,
             Ok(_) => {
-                if qscrypt_ffi::check_writable(c.vault, &path, &mut || beat.tick()).is_err() {
-                    STATUS_ACCESS_DENIED
-                } else {
-                    STATUS_SUCCESS
+                match qscrypt_ffi::check_writable(c.vault, &path, &mut c.waiter(&beat, WAIT_CHANGE)) {
+                    Ok(()) => STATUS_SUCCESS,
+                    Err(e) if qscrypt_ffi::is_busy(&e) => STATUS_DEVICE_BUSY,
+                    Err(_) => STATUS_ACCESS_DENIED,
                 }
             }
             Err(e) => status(&e),
@@ -1155,7 +1397,7 @@ unsafe extern "system" fn delete_directory(name: Name, info: Info) -> Ntstatus {
             return STATUS_CANNOT_DELETE;
         }
         let beat = Beat::new(info);
-        match c.read(&beat, |fs| fs.list(&path)) {
+        match c.list(&path, &beat) {
             Ok(v) if v.is_empty() => STATUS_SUCCESS,
             Ok(_) => STATUS_DIRECTORY_NOT_EMPTY,
             Err(e) => status(&e),
@@ -1178,14 +1420,19 @@ unsafe extern "system" fn move_file(name: Name, new_name: Name, replace: i32, in
         // Pending writes go in first, under the old name.
         if let Some(f) = state(info).and_then(|h| h.file.as_ref()) {
             let mut of = lock(f, &beat);
-            let st = c.commit(&mut of, &beat);
+            let st = c.commit(&mut of, &beat, WAIT_CHANGE);
             if st != STATUS_SUCCESS {
                 return st;
             }
         }
         let same = key(&from) == key(&to);
         if !same {
-            if let Ok(target) = c.stat(&to, &beat) {
+            let target = match c.stat(&to, &beat) {
+                Ok(t) => Some(t),
+                Err(e) if qscrypt_ffi::is_busy(&e) => return STATUS_DEVICE_BUSY,
+                Err(_) => None,
+            };
+            if let Some(target) = target {
                 if replace == 0 {
                     return STATUS_OBJECT_NAME_COLLISION;
                 }
@@ -1245,7 +1492,11 @@ unsafe fn resize(info: Info, size: i64, shrink_only: bool) -> Ntstatus {
     }
     let current = match &of.spool {
         Some(s) => s.len,
-        None => c.stat(&of.path, &beat).map(|e| e.size).unwrap_or(0),
+        None => match c.stat(&of.path, &beat) {
+            Ok(e) => e.size,
+            Err(Error::NotFound) => 0,
+            Err(e) => return status(&e),
+        },
     };
     if size == current || (shrink_only && size > current) {
         return STATUS_SUCCESS;
@@ -1395,8 +1646,14 @@ pub struct MountStatus {
 }
 
 /// Whether Dokany is installed, the free letters, and the vaults mounted now.
+/// Async: a synchronous command runs on the main thread, and the first call
+/// loads Dokany.
 #[tauri::command]
-pub fn mount_status() -> MountStatus {
+pub async fn mount_status() -> Result<MountStatus, String> {
+    crate::engine::blocking(current_status).await
+}
+
+pub fn current_status() -> MountStatus {
     let a = api();
     let mounted = mounts().lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(h, m)| (h.to_string(), format!("{}:", m.letter))).collect();
     MountStatus {
@@ -1428,12 +1685,25 @@ fn mount(handle: i64, letter: Option<String>, read_only: bool) -> Result<String,
     };
     let ro = read_only || vault_ro;
     let serial = qscrypt_ffi::random_bytes(4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).unwrap_or(0x5153_4352);
-    let ctx = Arc::new(MountCtx { vault: handle, read_only: ro, serial, label, kind, max_file, files: Mutex::new(HashMap::new()), space: Mutex::new(None) });
+    let ctx = Arc::new(MountCtx {
+        vault: handle,
+        read_only: ro,
+        serial,
+        label,
+        kind,
+        max_file,
+        files: Mutex::new(HashMap::new()),
+        generation: qscrypt_ffi::generation(handle),
+        cache: Mutex::new(Cache::default()),
+        busy_note: AtomicU64::new(0),
+        born: Instant::now(),
+    });
     let mount_point = wide(&format!("{letter}:\\"));
     let mut options = Box::new(DokanOptions {
         version: 200,
         single_thread: 0,
-        options: DOKAN_OPTION_REMOVABLE | if ro { DOKAN_OPTION_WRITE_PROTECT } else { 0 },
+        // A fixed disk: no AutoPlay (no read through every file at mount).
+        options: if ro { DOKAN_OPTION_WRITE_PROTECT } else { 0 },
         global_context: Arc::as_ptr(&ctx) as u64,
         mount_point: mount_point.as_ptr(),
         unc_name: null(),
@@ -1469,7 +1739,7 @@ fn unmount_one(m: Mount) {
     let open: Vec<Shared> = lock(&m.ctx.files, &beat).values().cloned().collect();
     for f in open {
         let mut of = lock(&f, &beat);
-        m.ctx.commit(&mut of, &beat);
+        m.ctx.commit(&mut of, &beat, Duration::MAX);
     }
     if let Some(api) = api() {
         // SAFETY: a handle made by DokanCreateFileSystem, closed once.
@@ -1496,14 +1766,17 @@ pub async fn unmount_vault(handle: i64, force: bool) -> Result<(), String> {
     .await?
 }
 
-/// Opens the drive of a mounted vault in Explorer.
+/// Opens the drive of a mounted vault in Explorer (off the main thread).
 #[tauri::command]
-pub fn mount_open(handle: i64) -> bool {
-    let letter = mounts().lock().unwrap_or_else(|e| e.into_inner()).get(&handle).map(|m| m.letter);
-    match letter {
-        Some(l) => std::process::Command::new("explorer.exe").arg(format!("{l}:\\")).spawn().is_ok(),
-        None => false,
-    }
+pub async fn mount_open(handle: i64) -> Result<bool, String> {
+    crate::engine::blocking(move || {
+        let letter = mounts().lock().unwrap_or_else(|e| e.into_inner()).get(&handle).map(|m| m.letter);
+        match letter {
+            Some(l) => std::process::Command::new("explorer.exe").arg(format!("{l}:\\")).spawn().is_ok(),
+            None => false,
+        }
+    })
+    .await
 }
 
 pub fn unmount_handle(handle: i64) {

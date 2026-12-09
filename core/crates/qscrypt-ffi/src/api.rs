@@ -10,7 +10,7 @@ use qscrypt_crypto::RustCrypto;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 static BACKEND: RustCrypto = RustCrypto;
@@ -204,6 +204,7 @@ pub fn open_volume(fd: i32, password: &[u8], pim: u32, prf: u32, format: i32, re
 
 pub fn close_volume(handle: i64) {
     let v = vaults().lock().unwrap_or_else(|e| e.into_inner()).remove(&handle);
+    generations().lock().unwrap_or_else(|e| e.into_inner()).remove(&handle);
     if let Some(v) = v {
         if let Ok(mut v) = v.lock() {
             let _ = v.fs.flush();
@@ -241,43 +242,84 @@ pub fn change_fs<T>(handle: i64, paths: &[&str], f: impl FnOnce(&mut dyn FileSys
     })
 }
 
+/// The change counter of an open volume. It goes up after every change
+/// (from the app or from a mount), so a mount can keep listings in memory
+/// and know without the volume's lock whether they are still true.
+pub fn generation(handle: i64) -> Arc<AtomicU64> {
+    generations().lock().unwrap_or_else(|e| e.into_inner()).entry(handle).or_default().clone()
+}
+
+fn generations() -> &'static Mutex<HashMap<i64, Arc<AtomicU64>>> {
+    static G: OnceLock<Mutex<HashMap<i64, Arc<AtomicU64>>>> = OnceLock::new();
+    G.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Called after a change is complete (with the lock still held, or after it
+/// was released; never before the change, or a listing read in between
+/// would be kept as current).
+pub(crate) fn touched(handle: i64) {
+    generation(handle).fetch_add(1, Ordering::SeqCst);
+}
+
+/// [touched] when it goes out of scope, whatever path the change took.
+pub(crate) struct Touch(pub i64);
+
+impl Drop for Touch {
+    fn drop(&mut self) {
+        touched(self.0);
+    }
+}
+
+/// What the `*_waiting` calls return when `waiting` gave up.
+pub fn busy() -> Error {
+    Error::Io(std::io::Error::new(std::io::ErrorKind::WouldBlock, "the vault is busy"))
+}
+
+pub fn is_busy(e: &Error) -> bool {
+    matches!(e, Error::Io(x) if x.kind() == std::io::ErrorKind::WouldBlock)
+}
+
 /// The lock of an open volume, taken without blocking silently: while
 /// another operation holds the volume (a long import from the app),
-/// `waiting` runs about every 40 ms. The mount's callbacks use it to tell
-/// Dokany they are alive, so Windows does not give up on the drive.
-pub fn with_fs_waiting<T>(handle: i64, waiting: &mut dyn FnMut(), f: impl FnOnce(&mut dyn FileSystem) -> Result<T, Error>) -> Result<T, Error> {
+/// `waiting` runs about every 20 ms and says whether to keep waiting. When
+/// it returns false the call fails with [busy], so a mount answers Windows
+/// in bounded time instead of keeping Explorer waiting for minutes.
+pub fn with_fs_waiting<T>(handle: i64, waiting: &mut dyn FnMut() -> bool, f: impl FnOnce(&mut dyn FileSystem) -> Result<T, Error>) -> Result<T, Error> {
     let v = vault(handle)?;
-    let mut guard = acquire(&v, waiting);
+    let mut guard = acquire(&v, waiting).ok_or_else(busy)?;
     f(&mut *guard.fs)
 }
 
 /// [change_fs] with the same patience as [with_fs_waiting].
-pub fn change_fs_waiting<T>(handle: i64, paths: &[&str], waiting: &mut dyn FnMut(), f: impl FnOnce(&mut dyn FileSystem) -> Result<T, Error>) -> Result<T, Error> {
+pub fn change_fs_waiting<T>(handle: i64, paths: &[&str], waiting: &mut dyn FnMut() -> bool, f: impl FnOnce(&mut dyn FileSystem) -> Result<T, Error>) -> Result<T, Error> {
     let v = vault(handle)?;
-    let mut guard = acquire(&v, waiting);
+    let mut guard = acquire(&v, waiting).ok_or_else(busy)?;
     for p in paths {
         check_pinned(&guard, p)?;
     }
     let r = f(&mut *guard.fs);
     let flushed = guard.fs.flush();
+    touched(handle);
     r.and_then(|x| flushed.map(|_| x))
 }
 
 /// Whether a file may be changed (not open as a container itself).
-pub fn check_writable(handle: i64, path: &str, waiting: &mut dyn FnMut()) -> Result<(), Error> {
+pub fn check_writable(handle: i64, path: &str, waiting: &mut dyn FnMut() -> bool) -> Result<(), Error> {
     let v = vault(handle)?;
-    let guard = acquire(&v, waiting);
+    let guard = acquire(&v, waiting).ok_or_else(busy)?;
     check_pinned(&guard, path)
 }
 
-fn acquire<'a>(v: &'a Mutex<Vault>, waiting: &mut dyn FnMut()) -> std::sync::MutexGuard<'a, Vault> {
+fn acquire<'a>(v: &'a Mutex<Vault>, waiting: &mut dyn FnMut() -> bool) -> Option<std::sync::MutexGuard<'a, Vault>> {
     loop {
         match v.try_lock() {
-            Ok(g) => return g,
-            Err(std::sync::TryLockError::Poisoned(p)) => return p.into_inner(),
+            Ok(g) => return Some(g),
+            Err(std::sync::TryLockError::Poisoned(p)) => return Some(p.into_inner()),
             Err(std::sync::TryLockError::WouldBlock) => {
-                waiting();
-                std::thread::sleep(std::time::Duration::from_millis(40));
+                if !waiting() {
+                    return None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
             }
         }
     }
@@ -290,6 +332,7 @@ pub(crate) fn changing<T>(handle: i64, f: impl FnOnce(&mut Vault) -> Result<T, E
     with_vault(handle, |v| {
         let r = f(v);
         let flushed = v.fs.flush();
+        touched(handle);
         r.and_then(|x| flushed.map(|_| x))
     })
 }

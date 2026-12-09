@@ -243,11 +243,21 @@ export function afterActivation() {
 on('qs-session', (p) => { if (p.locked && S.global.lockOnWindowsLock) lockNow('windows'); });
 on('qs-locked-all', async () => { S.sessions.splice(0); S.stack = S.stack.filter((v) => !(v.props && v.props.handle)); C.toast('أُقفلت كل الخزنات'); });
 on('qs-open-paths', (paths) => { if (S.screen === 'main') openPaths(paths); else S.pendingPaths = (S.pendingPaths || []).concat(paths); });
+const busyTimers = new Map();
 on('qs-mount', (p) => {
   if (p.kind === 'write_failed') {
     const [handle, path, code] = p.detail.split('|');
     C.fail(`تعذّر حفظ «${C.baseName(path)}» داخل الخزنة: ${C.errorText(code)}`);
     void handle;
+  } else if (p.kind === 'busy') {
+    // The drive waited for the vault while the app works on it. Repeated
+    // every second while it lasts; the mark goes 2.5 s after the last one.
+    const s = C.sessionOf(Number(p.detail));
+    if (s) {
+      s.mountBusy = true;
+      clearTimeout(busyTimers.get(s.handle));
+      busyTimers.set(s.handle, setTimeout(() => { s.mountBusy = false; busyTimers.delete(s.handle); }, 2500));
+    }
   } else if (p.kind === 'unmounted') {
     const s = C.sessionOf(Number(p.detail));
     if (s) { s.mount = null; C.toast(`فُصل قرص «${s.title}»`); }
