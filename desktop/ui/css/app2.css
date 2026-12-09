@@ -281,3 +281,4 @@ html:not(.fonts) .splash .verse .txt { font-size: 28px; }
 .ac-meters i { width: 14px; height: 5px; border-radius: 3px; background: #ffffff18; }
 .ac-meters i.on { background: var(--mint); }
 .ac-meters i.on.sp { background: var(--brass); }
+.scanstatus { position: absolute; bottom: 24px; left: 50%; transform: translateX(-50%); padding: 9px 16px; border-radius: 20px; background: #061410e6; border: 1px solid var(--brass); color: var(--ivory); font-size: 14px; }

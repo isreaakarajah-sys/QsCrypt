@@ -50,6 +50,17 @@ async function pairKey(c) {
   return k && k.length === 32 ? k : null;
 }
 
+/** The key shared with a contact (32 bytes), or null. */
+export const sharedKeyOf = (c) => pairKey(c);
+
+/** Keeps a key shared with a contact (DPAPI), and marks the contact. */
+export async function saveSharedKey(c, key) {
+  const pid = c.pair || Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
+  await C.secretWrite('pair-' + pid, key);
+  c.pair = pid;
+  C.saveProfile();
+}
+
 /** Adds the shared keys of the chosen contacts that were added here by card
  *  (or short code), and with `andMine` those of my linked devices: what I
  *  encrypt for myself opens on them too. */

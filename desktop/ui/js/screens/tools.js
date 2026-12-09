@@ -4,7 +4,7 @@
 import { ref, reactive, computed, onMounted, onBeforeUnmount } from '../vendor/vue.esm-browser.prod.js';
 import * as C from '../core.js';
 import { S, invoke } from '../core.js';
-import { newProtection, policyOf, recipientCards, showRecoveryKey, ProtectionEditor, myPublic, myCard, signerName, addPaired, addSharedKeys, hasPairKeys } from './protect.js';
+import { newProtection, policyOf, recipientCards, showRecoveryKey, ProtectionEditor, myPublic, myCard, signerName, addPaired, addSharedKeys, hasPairKeys, sharedKeyOf, saveSharedKey } from './protect.js';
 import { withSource } from './unlock.js';
 import { PRFS } from './unlock.js';
 
@@ -393,6 +393,9 @@ export const Stego = {
 
 // ------------------------------------------------------------------ QR messages
 
+/** A message that carries a new shared key ("QSKEY1:" + base64), signed by its sender. */
+const KEY_PREFIX = 'QSKEY1:';
+
 export const Messages = {
   setup() {
     const mode = ref('write');
@@ -400,34 +403,116 @@ export const Messages = {
     const pw = ref('');
     const to = ref([]);
     const sign = ref(false);
+    const keepCopy = ref(false);
     const out = ref(null);
+    const page = ref(0);
+    const cycling = ref(false);
     const input = ref('');
     const opened = ref(null);
     const err = ref('');
     const busy = ref(false);
+    const missing = ref(null);
+
+    // Contacts without a shared key make a message far larger (a post-quantum
+    // key exchange each); with one, it costs a few bytes.
+    const withKey = ref(new Set());
+    const refreshKeys = async () => {
+      const set = new Set();
+      for (const c of S.contacts) if (c.pair && (await sharedKeyOf(c))) set.add(c.fingerprint);
+      withKey.value = set;
+    };
+    onMounted(refreshKeys);
+    const noKey = computed(() => to.value.filter((c) => !withKey.value.has(c.fingerprint)));
+
+    async function sealCall(plain, list, { signIt = false, mine = false, password = '' } = {}) {
+      const keyed = list.filter((c) => withKey.value.has(c.fingerprint));
+      const cards = list.filter((c) => !keyed.includes(c) && c.card).map((c) => c.card);
+      if (mine) { const m = await myCard(); if (m) cards.push(m); }
+      const c = new C.Call('msg.seal').blob('text', C.utf8(plain)).put('recipients', cards);
+      const idx = [];
+      for (const k of keyed) { const key = await sharedKeyOf(k); if (key) { idx.push(c.blobIndex(key)); C.wipe(key); } }
+      if (idx.length) c.put('shared', idx);
+      if (password) c.blob('password', C.utf8(password));
+      if (signIt) { const id = await C.secretRead('identity'); if (id) c.put('sign', true).blob('identity', id); }
+      return c.run();
+    }
+    const show = (r, extra = {}) => {
+      const parts = r.json.parts || [r.json.text];
+      out.value = { parts, bytes: r.json.bytes, plain: r.json.plain, ...extra };
+      page.value = 0;
+      cycle(false);
+    };
     const seal = async () => {
       err.value = ''; out.value = null; busy.value = true;
       try {
-        const cards = to.value.filter((c) => c.card).map((c) => c.card);
-        if (to.value.length) { const mine = await myCard(); if (mine) cards.push(mine); }
-        const c = new C.Call('msg.seal').blob('text', C.utf8(text.value)).put('recipients', cards);
-        await addPaired(c, to.value);
-        if (pw.value) c.blob('password', C.utf8(pw.value));
-        if (sign.value) { const id = await C.secretRead('identity'); if (id) c.put('sign', true).blob('identity', id); }
-        const r = await c.run();
-        if (!r.ok) { err.value = r.code === 'too_long' ? `الرسالة أطول من سعة رمز QR واحد بـ ${r.json.over} بايت. اختصرها.` : r.error; return; }
-        out.value = { text: r.json.text, qr: C.qrDataUrl(r.json.text, 4, 3) };
+        const r = await sealCall(text.value, to.value, { signIt: sign.value, mine: keepCopy.value && to.value.length > 0, password: pw.value });
+        if (!r.ok) { err.value = r.code === 'too_long' ? 'الرسالة أطول من 16 رمز QR. اختصرها أو أرسلها كملف مشفّر.' : r.error; return; }
+        show(r);
       } finally { busy.value = false; }
     };
-    const readImage = async () => {
-      const g = await C.pickFiles({ multiple: false, title: 'صورة رمز الرسالة', filters: [{ name: 'صور', extensions: ['png', 'jpg', 'jpeg', 'bmp', 'webp'] }] });
-      if (!g.length) return;
-      const t = await C.readQrFromFile(g[0]);
-      if (!t) { C.fail('لم يُعثر على رمز QR في الصورة.'); return; }
-      input.value = t;
+
+    // A new shared key with the chosen contacts that have none: sent once,
+    // signed, in a message only they can open; from then on, small messages.
+    const makeKeys = async () => {
+      const list = noKey.value.filter((c) => c.card);
+      if (!list.length) return;
+      if (!(await C.secretRead('identity'))) { C.fail('تحتاج هويتك أولاً (من «جهات الاتصال»).'); return; }
+      err.value = ''; out.value = null; busy.value = true;
+      try {
+        const key = await C.randomBytes(32);
+        const r = await sealCall(KEY_PREFIX + C.b64(key), list, { signIt: true });
+        if (!r.ok) { err.value = r.error; C.wipe(key); return; }
+        for (const c of list) await saveSharedKey(c, key);
+        C.wipe(key);
+        await refreshKeys();
+        show(r, { keyFor: list.map((c) => c.name).join('، ') });
+      } finally { busy.value = false; }
     };
+
+    // Showing several codes: one at a time, or in turn for the other phone's camera.
+    let cycleT = null;
+    function cycle(on = !cycling.value) {
+      cycling.value = on;
+      clearInterval(cycleT);
+      if (on && out.value) cycleT = setInterval(() => { page.value = (page.value + 1) % out.value.parts.length; }, 1400);
+    }
+    onBeforeUnmount(() => clearInterval(cycleT));
+
+    const readImage = async () => {
+      const g = await C.pickFiles({ multiple: true, title: 'صور رموز الرسالة', filters: [{ name: 'صور', extensions: ['png', 'jpg', 'jpeg', 'bmp', 'webp'] }] });
+      if (!g.length) return;
+      const got = [];
+      for (const f of g) { const t = await C.readQrFromFile(f); if (t) got.push(t); }
+      if (!got.length) { C.fail('لم يُعثر على رمز QR في الصور.'); return; }
+      input.value = [input.value, ...got].filter(Boolean).join('\n');
+      if (got.some((t) => t.includes('QSMP1:'))) openMsg();
+    };
+
+    // Several codes: what is still missing, from the parts read so far.
+    const partsOf = (t) => {
+      const m = [...String(t).matchAll(/QSMP1:([0-9A-F]{8}):(\d+):(\d+):/g)];
+      if (!m.length) return null;
+      const id = m[m.length - 1][1], n = Number(m[m.length - 1][3]);
+      const have = new Set(m.filter((x) => x[1] === id).map((x) => Number(x[2])));
+      return { n, have, missing: Array.from({ length: n }, (_, i) => i + 1).filter((i) => !have.has(i)) };
+    };
+
+    async function storeKey(r, keyText) {
+      if (!r.json.signer || !r.json.signatureValid) { err.value = 'رسالة مفتاح غير موقّعة أو توقيعها غير صالح؛ لم يُحفظ شيء.'; return; }
+      const k = r.json.signer.toLowerCase();
+      const c = S.contacts.find((x) => !x.mine && ((x.signKey || '').toLowerCase() === k || (x.signKeys || []).includes(k)));
+      if (!c) { err.value = 'المرسل ليس في جهات اتصالك. أضفه أولاً ثم اقرأ الرسالة مرة أخرى.'; return; }
+      const key = C.unb64(keyText.slice(KEY_PREFIX.length).trim());
+      if (key.length !== 32) { err.value = 'رسالة مفتاح تالفة.'; return; }
+      if (!(await C.ask('مفتاح مشترك', `«${c.name}» أرسل مفتاحاً مشتركاً موقّعاً منه. بعد حفظه تصير الرسائل بينكما أصغر بكثير (رمز واحد غالباً). احفظه؟`, 'احفظ', { icon: 'key' }))) { C.wipe(key); return; }
+      await saveSharedKey(c, key);
+      C.wipe(key);
+      await refreshKeys();
+      opened.value = { text: `حُفظ المفتاح المشترك مع «${c.name}».`, sig: c.name, info: true };
+    }
+
     const openMsg = async () => {
-      err.value = ''; opened.value = null; busy.value = true;
+      err.value = ''; opened.value = null; missing.value = null; busy.value = true;
       try {
         let r = null;
         if (!pw.value) {
@@ -439,53 +524,90 @@ export const Messages = {
             r = await call.context().run();
           }
         }
+        if (r && !r.ok && r.code === 'parts_missing') { missing.value = { count: r.json.count, list: r.json.missing }; return; }
         if (!r || !r.ok) {
           if (!pw.value) { err.value = r ? r.error : 'اكتب كلمة المرور'; return; }
           r = await new C.Call('msg.open').put('text', input.value).blob('password', C.utf8(pw.value)).context().run();
         }
+        if (!r.ok && r.code === 'parts_missing') { missing.value = { count: r.json.count, list: r.json.missing }; return; }
         if (!r.ok) { err.value = r.error; C.logAttempt('file', 'رسالة'); return; }
+        if (r.json.text.startsWith(KEY_PREFIX)) { await storeKey(r, r.json.text); return; }
         const sig = r.json.signer ? (r.json.signatureValid ? (signerName(r.json.signer) || 'شخص ليس في جهات اتصالك') : 'توقيع غير صالح!') : '';
         opened.value = { text: r.json.text, sig };
       } finally { busy.value = false; }
     };
     const saveQr = async () => {
-      const p = await C.saveAs({ defaultPath: 'رسالة.png', filters: [{ name: 'PNG', extensions: ['png'] }] });
-      if (!p) return;
-      const png = C.unb64(C.qrDataUrl(out.value.text, 8, 4).split(',')[1]);
-      const r = await fetch(C.qsUrl('write'), { method: 'POST', headers: { 'x-path': encodeURIComponent(p), 'x-mode': 'trunc' }, body: png });
-      if (r.ok) C.toast('حُفظت الصورة', 'ok');
+      const n = out.value.parts.length;
+      if (n === 1) {
+        const p = await C.saveAs({ defaultPath: 'رسالة.png', filters: [{ name: 'PNG', extensions: ['png'] }] });
+        if (p) await writePng(p, out.value.parts[0]);
+        return;
+      }
+      const dir = await C.pickFolder('اختر مجلداً لحفظ صور الرموز');
+      if (!dir) return;
+      for (let i = 0; i < n; i++) await writePng(C.winJoin(dir, `رسالة ${i + 1} من ${n}.png`), out.value.parts[i]);
+      C.toast(`حُفظت ${n} صور`, 'ok');
     };
+    async function writePng(p, t) {
+      const png = C.unb64(C.qrDataUrl(t, 8, 4).split(',')[1]);
+      const r = await fetch(C.qsUrl('write'), { method: 'POST', headers: { 'x-path': encodeURIComponent(p), 'x-mode': 'trunc' }, body: png });
+      if (r.ok && out.value.parts.length === 1) C.toast('حُفظت الصورة', 'ok');
+    }
     const pickTo = (c) => { const i = to.value.indexOf(c); if (i >= 0) to.value.splice(i, 1); else to.value.push(c); };
-    const scan = () => C.go('Camera', { scan: true, title: 'تصوير رسالة', onCode: (t) => { C.back(); mode.value = 'read'; input.value = t; } });
-    return { S, mode, text, pw, to, sign, out, input, opened, err, busy, seal, readImage, openMsg, saveQr, pickTo, scan, C };
+    const scan = () => C.go('Camera', {
+      scan: true, title: 'تصوير رسالة',
+      onCode: (t) => {
+        input.value = input.value && t.includes('QSMP1:') ? input.value + '\n' + t : t;
+        const p = partsOf(input.value);
+        if (p && p.missing.length) return `قُرئ ${p.have.size} من ${p.n} · وجّه الكاميرا إلى الرمز ${p.missing[0]}`;
+        C.back(); mode.value = 'read'; openMsg();
+        return '';
+      },
+    });
+    return { S, mode, text, pw, to, sign, keepCopy, out, page, cycling, cycle, input, opened, err, busy, missing, withKey, noKey, seal, makeKeys, readImage, openMsg, saveQr, pickTo, scan, C };
   },
   template: `<div class="scroll">
     <div class="head"><button class="back" @click="C.back()"><i class="ic i-back"></i></button><div class="grow"><h1 style="font-size:19px">رسائل QR</h1></div>
-      <qs-chips v-model="mode" :options="[{value:'write',label:'رسالة جديدة'},{value:'read',label:'قراءة رسالة'}]" @update:model-value="err = ''; out = null; opened = null; pw = ''"></qs-chips></div>
+      <qs-chips v-model="mode" :options="[{value:'write',label:'رسالة جديدة'},{value:'read',label:'قراءة رسالة'}]" @update:model-value="err = ''; out = null; opened = null; missing = null; pw = ''"></qs-chips></div>
     <div class="grid2" style="gap:18px;align-items:start;margin-top:12px">
       <div v-if="mode === 'write'">
         <label class="lbl" style="margin-top:0">النص</label>
         <textarea v-model="text" class="area" rows="7" dir="auto" placeholder="اكتب رسالتك السرية…"></textarea>
+        <div class="t-small muted" style="margin-top:4px">يُضغط النص قبل التشفير، والرسالة الطويلة تُقسم تلقائياً على عدة رموز.</div>
         <label class="lbl">إلى</label>
-        <div class="chips"><button v-for="c in S.contacts.filter((x) => !x.mine)" :key="c.fingerprint" class="chip" :class="{on: to.includes(c)}" @click="pickTo(c)">{{ c.name }}</button><span v-if="!S.contacts.some((x) => !x.mine)" class="t-small">لا جهات اتصال؛ استخدم كلمة مرور.</span></div>
+        <div class="chips"><button v-for="c in S.contacts.filter((x) => !x.mine)" :key="c.fingerprint" class="chip" :class="{on: to.includes(c)}" @click="pickTo(c)"><i v-if="withKey.has(c.fingerprint)" class="ic s14 i-key" style="margin-inline-end:4px" title="مفتاح مشترك"></i>{{ c.name }}</button><span v-if="!S.contacts.some((x) => !x.mine)" class="t-small">لا جهات اتصال؛ استخدم كلمة مرور.</span></div>
+        <div v-if="noKey.length" class="note" style="margin-top:10px"><i class="ic i-key"></i><span>بلا مفتاح مشترك مع {{ noKey.map(c => '«' + c.name + '»').join('، ') }}: الرسالة أكبر بكثير. أنشئ مفتاحاً مرة واحدة، فتصير الرسائل التالية رمزاً واحداً غالباً.
+          <button class="btn ghost sm" style="color:var(--brass);padding:0 4px" :disabled="busy" @click="makeKeys">أنشئ مفتاحاً مشتركاً</button></span></div>
         <label class="lbl">كلمة مرور {{ to.length ? '(اختيارية)' : '' }}</label>
         <qs-field v-model="pw" icon="key" password></qs-field>
-        <div class="rows" style="margin-top:10px"><set-row icon="edit" title="توقيع باسمي" v-model="sign"></set-row></div>
+        <div class="rows" style="margin-top:10px"><set-row icon="edit" title="توقيع باسمي" v-model="sign"></set-row>
+          <set-row v-if="to.length" icon="lock" title="أستطيع قراءتها أنا أيضاً" sub="يكبر الرمز" v-model="keepCopy"></set-row></div>
       </div>
       <div v-else>
         <label class="lbl" style="margin-top:0">الرسالة (تبدأ بـ QSM)</label>
-        <textarea v-model="input" class="area ltr" rows="5" placeholder="الصق نص الرسالة أو اقرأها من صورة"></textarea>
-        <div style="display:flex;gap:8px;margin-top:8px"><button class="btn secondary sm" @click="readImage"><i class="ic i-image"></i>من صورة…</button><button class="btn secondary sm" @click="scan"><i class="ic i-camera"></i>بالكاميرا</button></div>
+        <textarea v-model="input" class="area ltr" rows="5" placeholder="الصق نص الرسالة (أو كل رموزها) أو اقرأها من صور"></textarea>
+        <div style="display:flex;gap:8px;margin-top:8px"><button class="btn secondary sm" @click="readImage"><i class="ic i-image"></i>من صور…</button><button class="btn secondary sm" @click="scan"><i class="ic i-camera"></i>بالكاميرا</button></div>
         <label class="lbl">كلمة المرور (اتركها فارغة إن كانت لهويتك)</label>
         <qs-field v-model="pw" icon="key" password @enter="openMsg"></qs-field>
       </div>
       <div>
         <div v-if="err" class="note coral"><i class="ic i-alert"></i><span>{{ err }}</span></div>
-        <div v-if="out" class="card" style="text-align:center"><qr-img :text="out.text" :size="230" alt="رمز الرسالة"></qr-img>
-          <div style="display:flex;gap:8px;justify-content:center;margin-top:10px"><button class="btn secondary sm" @click="saveQr"><i class="ic i-download"></i>حفظ الصورة</button><button class="btn secondary sm" @click="C.copyText(out.text)"><i class="ic i-copy"></i>نسخ النص</button></div></div>
-        <div v-if="opened" class="card"><div class="t-label">الرسالة</div><div class="t-body" style="white-space:pre-wrap;user-select:text;margin-top:6px" dir="auto">{{ opened.text }}</div>
-          <div v-if="opened.sig" class="t-small" style="margin-top:8px">التوقيع: {{ opened.sig }}</div>
-          <button class="btn secondary sm" style="margin-top:10px" @click="C.copyText(opened.text, 30000)"><i class="ic i-copy"></i>نسخ (تُمسح الحافظة بعد 30 ثانية)</button></div>
+        <div v-if="missing" class="note"><i class="ic i-qr"></i><span>الرسالة من {{ missing.count }} رموز. ينقص: {{ missing.list.join('، ') }}. اقرأها بالكاميرا أو من صورها أو الصقها.</span></div>
+        <div v-if="out" class="card" style="text-align:center">
+          <div v-if="out.keyFor" class="note mint" style="text-align:start;margin-bottom:10px"><i class="ic i-key"></i><span>يقرأ {{ out.keyFor }} هذا الرمز في «قراءة رسالة» مرة واحدة فيُحفظ المفتاح المشترك عنده. الرسائل التالية تستخدمه.</span></div>
+          <qr-img :text="out.parts[page]" :size="250" alt="رمز الرسالة"></qr-img>
+          <div v-if="out.parts.length > 1" style="display:flex;align-items:center;justify-content:center;gap:8px;margin-top:8px">
+            <button class="iconbtn" @click="cycle(false); page = (page - 1 + out.parts.length) % out.parts.length"><i class="ic i-chev" style="transform:scaleX(-1)"></i></button>
+            <span class="t-item">الرمز {{ page + 1 }} من {{ out.parts.length }}</span>
+            <button class="iconbtn" @click="cycle(false); page = (page + 1) % out.parts.length"><i class="ic i-chev"></i></button>
+            <button class="btn ghost sm" :class="{on: cycling}" @click="cycle()"><i class="ic" :class="cycling ? 'i-pause' : 'i-play'"></i>{{ cycling ? 'إيقاف' : 'عرض متتابع' }}</button>
+          </div>
+          <div class="t-small muted" style="margin-top:6px">{{ out.bytes }} بايت<template v-if="out.plain"> · النص {{ out.plain }} بايت</template></div>
+          <div style="display:flex;gap:8px;justify-content:center;margin-top:10px"><button class="btn secondary sm" @click="saveQr"><i class="ic i-download"></i>{{ out.parts.length > 1 ? 'حفظ الصور' : 'حفظ الصورة' }}</button><button class="btn secondary sm" @click="C.copyText(out.parts.join('\\n'))"><i class="ic i-copy"></i>نسخ النص</button></div>
+        </div>
+        <div v-if="opened" class="card"><div class="t-label">{{ opened.info ? 'تم' : 'الرسالة' }}</div><div class="t-body" style="white-space:pre-wrap;user-select:text;margin-top:6px" dir="auto">{{ opened.text }}</div>
+          <div v-if="opened.sig && !opened.info" class="t-small" style="margin-top:8px">التوقيع: {{ opened.sig }}</div>
+          <button v-if="!opened.info" class="btn secondary sm" style="margin-top:10px" @click="C.copyText(opened.text, 30000)"><i class="ic i-copy"></i>نسخ (تُمسح الحافظة بعد 30 ثانية)</button></div>
       </div>
     </div>
   </div>

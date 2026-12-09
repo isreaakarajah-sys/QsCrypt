@@ -35,10 +35,12 @@ export const Camera = {
 
     const canvas = document.createElement('canvas');
     let pass = 0;
+    const seen = new Set();
+    const status = ref('');
     function scanLoop() {
       raf = requestAnimationFrame(scanLoop);
       const now = performance.now();
-      if (now - last < 160 || !video.value || video.value.readyState < 2) return;
+      if (now - last < 110 || !video.value || video.value.readyState < 2) return;
       last = now;
       const v = video.value;
       const vw = v.videoWidth, vh = v.videoHeight;
@@ -52,8 +54,15 @@ export const Camera = {
       const g = canvas.getContext('2d', { willReadFrequently: true });
       g.drawImage(v, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
       const d = g.getImageData(0, 0, canvas.width, canvas.height);
-      const r = window.jsQR(d.data, d.width, d.height, { inversionAttempts: 'dontInvert' });
-      if (r && r.data) { stop(); if (props.onCode) props.onCode(r.data); }
+      // Every third look also tries light-on-dark codes (a code shown in dark mode).
+      const r = window.jsQR(d.data, d.width, d.height, { inversionAttempts: pass % 3 === 0 ? 'attemptBoth' : 'dontInvert' });
+      if (!r || !r.data || seen.has(r.data)) return;
+      seen.add(r.data);
+      // onCode may ask for more codes (a message over several codes): it
+      // returns what to show meanwhile, and the camera keeps looking.
+      const more = props.onCode ? props.onCode(r.data) : '';
+      if (typeof more === 'string' && more) { status.value = more; if (navigator.vibrate) navigator.vibrate(30); return; }
+      stop();
     }
 
     async function shoot() {
@@ -73,7 +82,7 @@ export const Camera = {
       S.vaultChangedHandle = null; S.vaultChanged = (S.vaultChanged || 0) + 1;
       C.refreshInfo(s);
     }
-    return { props, video, err, ready, shots, flash, target, vaults, shoot, C };
+    return { props, video, err, ready, shots, flash, target, vaults, shoot, C, status };
   },
   template: `<div class="vbar"><button class="back" @click="C.back()"><i class="ic i-back"></i></button>
     <div class="crumbs"><span class="c cur">{{ props.scan ? 'وجّه رمز QR إلى الكاميرا' : 'الكاميرا الآمنة' }}</span></div>
@@ -82,6 +91,7 @@ export const Camera = {
   <div class="camera" :class="{flash}">
     <video ref="video" muted playsinline></video>
     <div v-if="props.scan && ready" class="scanframe"></div>
+    <div v-if="props.scan && status" class="scanstatus">{{ status }}</div>
     <div v-if="err" class="empty"><div class="tile"><i class="ic i-camera" style="width:26px;height:26px"></i></div><div class="t-title">الكاميرا</div><div class="t-body muted">{{ err }}</div></div>
   </div>
   <div v-if="!props.scan" class="foot" style="align-items:center;justify-content:center">

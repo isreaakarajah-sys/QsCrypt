@@ -13,3 +13,5 @@ crate-type = ["cdylib", "rlib"]
 qscrypt-core = { path = "../qscrypt-core" }
 qscrypt-crypto = { path = "../qscrypt-crypto" }
 jni = "0.21"
+# Messages are compressed before they are encrypted (raw deflate, pure Rust).
+miniz_oxide = "0.8"

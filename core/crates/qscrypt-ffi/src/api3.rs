@@ -32,6 +32,77 @@ pub const MESSAGE_PREFIX: &str = "QSMSG1:";
 /// Sealed messages up to this size fit one QR code (version 40, level M,
 /// alphanumeric: 3391 characters of base45).
 pub const MAX_MESSAGE_BYTES: usize = 2250;
+/// A longer message is split over several QR codes of this many bytes at most
+/// ("QSMP1:<id>:<i>:<n>:" + base45), up to MAX_MESSAGE_PARTS of them.
+pub const MULTI_PREFIX: &str = "QSMP1:";
+pub const MAX_PART_BYTES: usize = 2200;
+pub const MAX_MESSAGE_PARTS: usize = 16;
+/// Compressed text inside a message starts with these bytes (text never
+/// starts with NUL), then raw deflate.
+const PACKED: [u8; 3] = [0, b'Z', 1];
+/// Largest text a message may unpack to.
+const MAX_UNPACKED: usize = 4 << 20;
+
+/// The text to seal: compressed when that makes it shorter.
+fn pack_text(text: &[u8]) -> Vec<u8> {
+    let z = miniz_oxide::deflate::compress_to_vec(text, 10);
+    if z.len() + PACKED.len() < text.len() {
+        let mut out = PACKED.to_vec();
+        out.extend_from_slice(&z);
+        out
+    } else {
+        text.to_vec()
+    }
+}
+
+fn unpack_text(data: Vec<u8>) -> Result<Vec<u8>> {
+    if !data.starts_with(&PACKED) {
+        return Ok(data);
+    }
+    let r = miniz_oxide::inflate::decompress_to_vec_with_limit(&data[PACKED.len()..], MAX_UNPACKED).map_err(|_| Error::corrupt("damaged message"));
+    let mut d = data;
+    wipe(&mut d);
+    r
+}
+
+/// The QR texts of a sealed message: one "QSMSG1:" code, or several parts.
+fn message_codes(sealed: &[u8]) -> Result<Vec<String>> {
+    if sealed.len() <= MAX_MESSAGE_BYTES {
+        return Ok(vec![format!("{MESSAGE_PREFIX}{}", base45_encode(sealed))]);
+    }
+    let n = sealed.len().div_ceil(MAX_PART_BYTES);
+    if n > MAX_MESSAGE_PARTS {
+        return Err(Error::invalid("too_long"));
+    }
+    let id: String = crate::random_bytes(4).ok_or_else(|| Error::Crypto("no randomness".into()))?.iter().map(|b| format!("{b:02X}")).collect();
+    Ok(sealed.chunks(MAX_PART_BYTES).enumerate().map(|(i, c)| format!("{MULTI_PREFIX}{id}:{}:{n}:{}", i + 1, base45_encode(c))).collect())
+}
+
+/// Parts found in `raw`, grouped by message: id -> (count, part number -> bytes).
+fn message_parts(raw: &str) -> std::collections::HashMap<String, (usize, std::collections::BTreeMap<usize, Vec<u8>>)> {
+    let mut found: std::collections::HashMap<String, (usize, std::collections::BTreeMap<usize, Vec<u8>>)> = Default::default();
+    // Each part runs from its prefix to the next prefix (parts may be pasted together).
+    for seg in raw.split(MULTI_PREFIX).skip(1) {
+        let mut head = seg.splitn(4, ':');
+        let (Some(id), Some(i), Some(n), Some(tail)) = (head.next(), head.next(), head.next(), head.next()) else { continue };
+        let (Ok(i), Ok(n)) = (i.trim().parse::<usize>(), n.trim().parse::<usize>()) else { continue };
+        if id.len() != 8 || n == 0 || n > MAX_MESSAGE_PARTS || i == 0 || i > n {
+            continue;
+        }
+        let body: String = tail
+            .chars()
+            .filter(|c| !matches!(c, '\r' | '\n' | '\t'))
+            .take_while(|c| matches!(c, '0'..='9' | 'A'..='Z' | ' ' | '$' | '%' | '*' | '+' | '-' | '.' | '/' | ':'))
+            .collect();
+        if let Some(bytes) = base45_decode(body.trim_end()) {
+            let e = found.entry(id.to_string()).or_insert((n, Default::default()));
+            if e.0 == n {
+                e.1.insert(i, bytes);
+            }
+        }
+    }
+    found
+}
 
 /// Methods of this module; `None` if the method is not one of them.
 pub fn call(method: &str, c: &Call, progress: &mut dyn FnMut(u64, u64) -> bool) -> Option<Result<String>> {
@@ -969,15 +1040,21 @@ fn msg_seal(c: &Call) -> Result<String> {
         policy: Policy::default(),
         params: Params { chunk_size: 4096, ..Params::default() },
     };
-    let meta = Meta { name: String::new(), modified: 0, size: text.len() as u64 };
+    let mut packed = pack_text(text);
+    let meta = Meta { name: String::new(), modified: 0, size: packed.len() as u64 };
     let mut out = Vec::new();
-    qsc2::encrypt(backend(), &opts, &meta, 0, &mut &text[..], &mut out, &mut |_, _| true)?;
-    if out.len() > MAX_MESSAGE_BYTES {
-        let over = out.len() - MAX_MESSAGE_BYTES;
-        return Ok(Obj::new().bool("ok", false).str("code", "too_long").str("message", "the message does not fit one QR code").uint("over", over as u64).end());
-    }
-    let s = format!("{MESSAGE_PREFIX}{}", base45_encode(&out));
-    Ok(Obj::new().bool("ok", true).str("text", &s).uint("bytes", out.len() as u64).end())
+    let r = qsc2::encrypt(backend(), &opts, &meta, 0, &mut &packed[..], &mut out, &mut |_, _| true);
+    wipe(&mut packed);
+    r?;
+    let codes = match message_codes(&out) {
+        Ok(c) => c,
+        Err(_) => {
+            let over = out.len() - MAX_PART_BYTES * MAX_MESSAGE_PARTS;
+            return Ok(Obj::new().bool("ok", false).str("code", "too_long").str("message", "the message does not fit 16 QR codes").uint("over", over as u64).end());
+        }
+    };
+    let parts = array(codes.iter().map(|t| escape(t)));
+    Ok(Obj::new().bool("ok", true).str("text", &codes.join("\n")).raw("parts", &parts).uint("bytes", out.len() as u64).uint("plain", text.len() as u64).end())
 }
 
 /// The base45 text after the prefix, wherever the prefix is in `raw`.
@@ -995,8 +1072,23 @@ fn message_body(raw: &str) -> Option<String> {
 }
 
 fn msg_open(c: &Call) -> Result<String> {
-    let body = message_body(c.args.get("text").str_or("")).ok_or_else(|| Error::invalid("not a QsCrypt message"))?;
-    let bytes = base45_decode(&body).ok_or_else(|| Error::corrupt("damaged message"))?;
+    let raw = c.args.get("text").str_or("");
+    let bytes = if raw.contains(MULTI_PREFIX) {
+        // Several codes: all parts of one message are needed.
+        let found = message_parts(raw);
+        let Some((_, (n, parts))) = found.into_iter().max_by_key(|(_, (_, p))| p.len()) else {
+            return Err(Error::corrupt("damaged message"));
+        };
+        if parts.len() < n {
+            let missing = array((1..=n).filter(|i| !parts.contains_key(i)).map(|i| i.to_string()));
+            let have = array(parts.keys().map(|i| i.to_string()));
+            return Ok(Obj::new().bool("ok", false).str("code", "parts_missing").str("message", "some codes of this message are missing").uint("count", n as u64).raw("have", &have).raw("missing", &missing).end());
+        }
+        parts.into_values().flatten().collect::<Vec<u8>>()
+    } else {
+        let body = message_body(raw).ok_or_else(|| Error::invalid("not a QsCrypt message"))?;
+        base45_decode(&body).ok_or_else(|| Error::corrupt("damaged message"))?
+    };
     let mut input = Cursor::new(&bytes[..]);
     let h = qsc2::read_header(&mut input)?;
     if h.flags & qsc2::FLAG_CONTAINER != 0 {
@@ -1011,6 +1103,7 @@ fn msg_open(c: &Call) -> Result<String> {
     }
     let mut out = Vec::new();
     let d = qsc2::decrypt(backend(), &h, &u.file_key, &mut input, Some(&mut out), &mut |_, _| true)?;
+    let out = unpack_text(out)?;
     let text = String::from_utf8(out).map_err(|e| {
         let mut b = e.into_bytes();
         wipe(&mut b);
@@ -1457,10 +1550,37 @@ mod tests {
         let r = api2::call("msg.open", &format!("{{\"text\":{},\"unlock\":\"identity\",\"identity\":0}}", escape(&sealed)), &[Secret::from_slice(&sender)], &[], &mut |_, _| true);
         assert!(r.contains("\"ok\":false"), "{r}");
 
-        // Too long for one QR code.
+        // Repetitive text compresses: 3000 bytes still fit one code.
         let long = Secret::from_slice(&vec![b'x'; 3000]);
-        let r = api2::call("msg.seal", "{\"text\":0,\"password\":1}", &[long, pw], &[], &mut |_, _| true);
-        assert!(r.contains("too_long"), "{r}");
+        let r = api2::call("msg.seal", "{\"text\":0,\"password\":1}", &[long, pw.clone()], &[], &mut |_, _| true);
+        assert!(r.contains("\"ok\":true") && field(&r, "text").starts_with(MESSAGE_PREFIX), "{r}");
+
+        // Text that does not compress goes over several codes.
+        let mut x = 0x2545_f491_4f6c_dd1du64;
+        let mut rnd = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        let noisy: Vec<u8> = (0..6000).map(|_| b"abcdefghijklmnopqrstuvwxyz0123456789"[(rnd() % 36) as usize]).collect();
+        let r = api2::call("msg.seal", "{\"text\":0,\"password\":1}", &[Secret::from_slice(&noisy), pw.clone()], &[], &mut |_, _| true);
+        assert!(r.contains("\"ok\":true"), "{r}");
+        let all = r.split("\"text\":\"").nth(1).unwrap().split('"').next().unwrap().replace("\\n", "\n");
+        let parts: Vec<&str> = all.lines().collect();
+        assert!(parts.len() >= 2 && parts.iter().all(|p| p.starts_with(MULTI_PREFIX)), "{}", parts.len());
+        // In any order, pasted together: it opens.
+        let mixed: String = parts.iter().rev().cloned().collect::<Vec<_>>().join(" ");
+        let r = api2::call("msg.open", &format!("{{\"text\":{},\"password\":0}}", escape(&mixed)), &[pw.clone()], &[], &mut |_, _| true);
+        assert!(r.contains("\"ok\":true") && r.contains(std::str::from_utf8(&noisy[..40]).unwrap()), "{}", &r[..r.len().min(300)]);
+        // One missing: says which.
+        let r = api2::call("msg.open", &format!("{{\"text\":{},\"password\":0}}", escape(parts[0])), &[pw.clone()], &[], &mut |_, _| true);
+        assert!(r.contains("parts_missing") && r.contains("\"missing\":[2"), "{r}");
+
+        // Past 16 codes: refused.
+        let huge: Vec<u8> = (0..60000).map(|_| b"abcdefghijklmnopqrstuvwxyz0123456789"[(rnd() % 36) as usize]).collect();
+        let r = api2::call("msg.seal", "{\"text\":0,\"password\":1}", &[Secret::from_slice(&huge), pw], &[], &mut |_, _| true);
+        assert!(r.contains("too_long"), "{}", &r[..r.len().min(200)]);
     }
 
     #[test]
