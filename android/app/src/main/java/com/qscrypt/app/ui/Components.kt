@@ -5,6 +5,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -289,18 +291,30 @@ fun QsField(
     leading: @Composable (() -> Unit)? = null,
     trailing: @Composable (() -> Unit)? = null,
     placeholderContent: @Composable (() -> Unit)? = null,
+    /** For a second password field: true when it matches the first, false when it cannot. */
+    match: Boolean? = null,
 ) {
     val shape = RoundedCornerShape(16.dp)
     var shown by remember { mutableStateOf(false) }
-    val transform = if (password && !shown) PasswordVisualTransformation() else VisualTransformation.None
+    // Passwords: big round dots, wider apart.
+    val transform = if (password && !shown) PasswordVisualTransformation('\u25CF') else VisualTransformation.None
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val edge = when {
+        match == false -> Qs.coral
+        match == true -> Qs.mint
+        focused || highlighted -> Qs.brass
+        else -> Qs.line
+    }
     BasicTextField(
         value = value,
         onValueChange = onValueChange,
         singleLine = true,
-        textStyle = if (password) textStyle.copy(fontFamily = PlexMono, fontSize = 17.sp, color = Qs.ivory) else textStyle.copy(color = Qs.ivory),
+        textStyle = if (password) textStyle.copy(fontFamily = PlexMono, fontSize = 17.sp, color = Qs.ivory, letterSpacing = if (shown) 0.5.sp else 3.sp) else textStyle.copy(color = Qs.ivory),
         cursorBrush = SolidColor(Qs.brass),
         visualTransformation = transform,
         keyboardOptions = KeyboardOptions(keyboardType = if (password) KeyboardType.Password else keyboardType),
+        interactionSource = interaction,
         modifier = modifier.fillMaxWidth(),
         decorationBox = { inner ->
             Row(
@@ -309,12 +323,21 @@ fun QsField(
                     .heightIn(min = height)
                     .clip(shape)
                     .background(Qs.surface)
-                    .border(if (highlighted) 1.5.dp else 1.dp, if (highlighted) Qs.brass else Qs.line, shape)
-                    .padding(start = 16.dp, end = 6.dp),
+                    .border(if (focused || highlighted || match != null) 1.5.dp else 1.dp, edge, shape)
+                    .padding(start = if (password && leading == null) 8.dp else 16.dp, end = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (leading != null) {
                     leading()
+                    Spacer(Modifier.width(10.dp))
+                } else if (password) {
+                    // A key in a small tile: brass while typing, mint once the second field matches.
+                    Box(
+                        Modifier.size(34.dp).clip(RoundedCornerShape(11.dp)).background(if (focused) Qs.brass.copy(alpha = 0.16f) else Qs.surface2),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        QsIcon(if (match == true) R.drawable.ic_check else R.drawable.ic_key, if (match == true) Qs.mint else if (match == false) Qs.coral else if (focused) Qs.brass else Qs.muted, 17.dp)
+                    }
                     Spacer(Modifier.width(10.dp))
                 }
                 Box(Modifier.weight(1f)) {

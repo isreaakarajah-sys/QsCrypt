@@ -281,7 +281,7 @@ fun VaultTools(session: Session, onJob: (Jobs.Job) -> Unit, onDismiss: () -> Uni
                         Gap(6.dp)
                         QsField(value = newPassword, onValueChange = { newPassword = it }, placeholder = "كلمة المرور الجديدة", password = true, height = 50.dp)
                         Gap(6.dp)
-                        QsField(value = newConfirm, onValueChange = { newConfirm = it }, placeholder = "تأكيدها", password = true, height = 50.dp)
+                        QsField(value = newConfirm, onValueChange = { newConfirm = it }, placeholder = "تأكيدها", password = true, height = 50.dp, match = if (newConfirm.isEmpty()) null else if (newConfirm == newPassword) true else if (newPassword.startsWith(newConfirm)) null else false)
                         if (newConfirm.isNotEmpty() && newConfirm != newPassword) Text("غير متطابقتين", style = T.small.copy(color = Qs.coral))
                         if (!tc) {
                             Gap(6.dp)

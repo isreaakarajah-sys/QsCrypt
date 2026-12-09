@@ -94,7 +94,7 @@ fun BackupScreen() {
                     Gap(12.dp)
                     QsField(value = pw, onValueChange = { pw = it }, placeholder = "كلمة مرور النسخة (8 أحرف على الأقل)", password = true)
                     Gap(10.dp)
-                    QsField(value = pw2, onValueChange = { pw2 = it }, placeholder = "أعد كتابة كلمة المرور", password = true)
+                    QsField(value = pw2, onValueChange = { pw2 = it }, placeholder = "أعد كتابة كلمة المرور", password = true, match = if (pw2.isEmpty()) null else if (pw2 == pw) true else if (pw.startsWith(pw2)) null else false)
                     if (pw2.isNotEmpty() && !matches) {
                         Gap(6.dp)
                         Text("كلمتا المرور غير متطابقتين", style = T.small.copy(color = Qs.coral))
