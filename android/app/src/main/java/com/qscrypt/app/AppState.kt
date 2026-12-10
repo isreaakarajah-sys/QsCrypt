@@ -17,6 +17,7 @@ sealed interface Screen {
     data object Settings : Screen
     data class Unlock(val container: Container, val usb: UsbTarget? = null) : Screen
     data class Disguise(val container: Container) : Screen
+    data class InPlace(val target: UsbTarget) : Screen
     data class Vault(val handle: Long, val path: String = "/") : Screen
     /** Text files. */
     data class Viewer(val handle: Long, val path: String, val name: String, val size: Long) : Screen

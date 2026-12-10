@@ -95,7 +95,8 @@ class Call(private val method: String) {
     }
 
     fun srcUsb(t: UsbTarget): Call = apply {
-        args.put("src", JSONObject().put("usb", t.handle).put("start", t.start).put("size", t.size))
+        // A partition encrypted in place keeps its header in the gap before it.
+        args.put("src", JSONObject().put("usb", t.handle).put("start", t.start).put("size", t.size).apply { if (t.inplace == "done") put("inplace", true) })
     }
 
     /** A container stored as a file inside an open plain USB partition. */
@@ -131,7 +132,7 @@ class Call(private val method: String) {
 private val EXPECTED = setOf("wrong_password", "duress", "policy", "cancelled", "exists", "not_found", "invalid_name", "read_only", "online", "expired", "clock", "hidden_protected", "no_space")
 
 /** A USB drive opened by the engine, or one partition of it. */
-data class UsbTarget(val handle: Long, val start: Long, val size: Long, val title: String, val kind: String)
+data class UsbTarget(val handle: Long, val start: Long, val size: Long, val title: String, val kind: String, val inplace: String = "")
 
 /**
  * Containers stored as files inside an open plain USB partition (a VeraCrypt

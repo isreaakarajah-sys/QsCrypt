@@ -271,6 +271,7 @@ private fun Screens(screen: Screen) {
             is Screen.QscDecrypt -> QscDecryptScreen(screen.uri, screen.name, screen.size)
             is Screen.Unlock -> UnlockScreen(screen.container, screen.usb)
             is Screen.Disguise -> com.qscrypt.app.ui.DisguiseScreen(screen.container)
+            is Screen.InPlace -> com.qscrypt.app.ui.InPlaceScreen(screen.target)
             is Screen.Vault -> VaultScreen(screen.handle, screen.path)
             is Screen.Viewer -> ViewerScreen(screen.handle, screen.path, screen.name, screen.size)
             is Screen.Gallery -> GalleryScreen(screen.handle, screen.dir, screen.start)

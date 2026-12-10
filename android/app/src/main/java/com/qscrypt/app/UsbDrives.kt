@@ -140,7 +140,7 @@ object UsbDrives {
         if (parts != null) {
             for (i in 0 until parts.length()) {
                 val p = parts.getJSONObject(i)
-                out.add(UsbTarget(s.handle, p.optLong("start"), p.optLong("size"), "القسم ${p.optInt("index")}" + p.optString("name").let { if (it.isNotBlank()) " · $it" else "" }, p.optString("kind")))
+                out.add(UsbTarget(s.handle, p.optLong("start"), p.optLong("size"), "القسم ${p.optInt("index")}" + p.optString("name").let { if (it.isNotBlank()) " · $it" else "" }, p.optString("kind"), p.optString("inplace")))
             }
         }
         return out

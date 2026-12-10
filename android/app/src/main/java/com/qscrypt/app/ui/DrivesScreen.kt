@@ -164,6 +164,9 @@ fun DrivesScreen() {
                                     }, onEncrypt = {
                                         if (session.info.optBoolean("writeProtected")) message = "هذا القرص محمي من الكتابة."
                                         else encrypt = t
+                                    }, onInPlace = {
+                                        if (session.info.optBoolean("writeProtected")) message = "هذا القرص محمي من الكتابة."
+                                        else AppState.push(Screen.InPlace(t))
                                     })
                                 }
                             }
@@ -222,7 +225,7 @@ fun DrivesScreen() {
 }
 
 @Composable
-private fun TargetRow(t: UsbTarget, onOpen: () -> Unit, onEncrypt: () -> Unit) {
+private fun TargetRow(t: UsbTarget, onOpen: () -> Unit, onEncrypt: () -> Unit, onInPlace: () -> Unit) {
     val (kind, tagKind) = kindText(t.kind)
     val encrypted = t.kind in setOf("bitlocker", "qscrypt", "encrypted")
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Qs.base).padding(12.dp)) {
@@ -237,11 +240,22 @@ private fun TargetRow(t: UsbTarget, onOpen: () -> Unit, onEncrypt: () -> Unit) {
             }
         }
         Gap(10.dp)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (t.kind != "partitioned" && t.kind != "empty") {
-                SecondaryButton("فتح", modifier = Modifier.weight(1f).height(44.dp), icon = R.drawable.ic_unlock, color = if (encrypted) Qs.brass else Qs.ivory) { onOpen() }
+        if (t.inplace == "running") {
+            // Encrypted in place, not to the end yet (paused, or the stick was pulled out).
+            Text("التشفير دون مسح لم يكتمل: تابعه من حيث توقف.", style = T.small.copy(color = Qs.brass))
+            Gap(8.dp)
+            PrimaryButton("تابع التشفير", modifier = Modifier.fillMaxWidth().height(44.dp), icon = R.drawable.ic_lock) { onInPlace() }
+        } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (t.kind != "partitioned" && t.kind != "empty") {
+                    SecondaryButton("فتح", modifier = Modifier.weight(1f).height(44.dp), icon = R.drawable.ic_unlock, color = if (encrypted) Qs.brass else Qs.ivory) { onOpen() }
+                }
+                if (t.inplace.isEmpty()) SecondaryButton("تشفير", modifier = Modifier.weight(1f).height(44.dp), icon = R.drawable.ic_lock, color = Qs.coral) { onEncrypt() }
             }
-            SecondaryButton("تشفير", modifier = Modifier.weight(1f).height(44.dp), icon = R.drawable.ic_lock, color = Qs.coral) { onEncrypt() }
+            if (t.inplace.isEmpty() && t.start > 0 && t.kind in setOf("fat", "exfat", "ntfs")) {
+                Gap(8.dp)
+                SecondaryButton("تشفير دون مسح الملفات", modifier = Modifier.fillMaxWidth().height(44.dp), icon = R.drawable.ic_shield, color = Qs.brass) { onInPlace() }
+            }
         }
     }
     Gap(8.dp)

@@ -700,6 +700,8 @@ fun NewContainerScreen(format: String, usb: UsbTarget? = null) {
                             if (ok) Chip(label, ea == id) { ea = id }
                         }
                     }
+                    Gap(10.dp)
+                    AlgoCard(Algo.ea[ea], "خوارزمية التشفير")
                     Gap(16.dp)
                     Text("اشتقاق المفتاح (PRF)", style = T.label)
                     Gap(8.dp)
@@ -787,6 +789,8 @@ fun NewContainerScreen(format: String, usb: UsbTarget? = null) {
                             if (ok) Chip(if (id == 5) "$label (الافتراضي)" else label, qea == id) { qea = id }
                         }
                     }
+                    Gap(10.dp)
+                    AlgoCard(Algo.ea[qea], "خوارزمية التشفير")
                     Gap(16.dp)
                     Text("قوة اشتقاق المفتاح (Argon2id)", style = T.label)
                     Gap(8.dp)
@@ -794,6 +798,8 @@ fun NewContainerScreen(format: String, usb: UsbTarget? = null) {
                         listOf("normal" to "عادي", "strong" to "قوي", "max" to "أقصى").forEach { (id, label) -> Chip(label, kdf == id) { kdf = id } }
                     }
                     if (kdf == "max") Text("«أقصى» يحتاج 1 غيغابايت من الذاكرة عند كل فتح: قد لا يفتحها جوال ذاكرته صغيرة.", style = T.small.copy(color = Qs.coral))
+                    Gap(10.dp)
+                    AlgoCard(Algo.kdf[kdf], "اشتقاق المفتاح")
                     Gap(16.dp)
                     ProtectionEditor(protection, container = true, hasIdentity = hasIdentity, hasPassword = password.isNotEmpty())
                 }
