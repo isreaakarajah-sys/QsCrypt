@@ -328,6 +328,9 @@ pub struct Unlocked {
     pub file_key: Secret,
     /// The duress password was used: the app must destroy the file.
     pub duress: bool,
+    /// The password opened only as the other keyboard would have typed it
+    /// (see `typing`): the app says so, so its owner knows what it is.
+    pub retyped: bool,
 }
 
 pub struct Options<'a> {
@@ -667,14 +670,29 @@ fn open_shared_slot(backend: &dyn Backend, h: &Header, keys: &[[u8; 32]]) -> Res
 /// `Tampered` if a slot opens but the header MAC does not match.
 pub fn unlock(backend: &dyn Backend, h: &Header, how: &Unlock) -> Result<Unlocked> {
     let mut found: Option<(u8, Secret)> = None;
+    let mut retyped = false;
     match how {
         Unlock::Password(pw) => {
             if h.password_slots == 0 {
                 return Err(Error::WrongPassword);
             }
-            let k = password_kek(backend, &h.raw, pw, &h.file_id)?;
             let aad = slot_aad(&h.file_id, SLOT_PASSWORD);
-            found = h.slots.iter().filter(|s| s.0 == SLOT_PASSWORD).find_map(|s| unwrap(backend, &k, &aad, &s.1));
+            let open = |p: &[u8]| -> Result<Option<(u8, Secret)>> {
+                let k = password_kek(backend, &h.raw, p, &h.file_id)?;
+                Ok(h.slots.iter().filter(|s| s.0 == SLOT_PASSWORD).find_map(|s| unwrap(backend, &k, &aad, &s.1)))
+            };
+            found = open(pw)?;
+            if found.is_none() {
+                // As another keyboard would have typed it; never the duress
+                // password that way (only the password as typed destroys).
+                for v in crate::typing::variants(pw) {
+                    if let Some(f) = open(&v)?.filter(|f| f.0 != KIND_DURESS) {
+                        found = Some(f);
+                        retyped = true;
+                        break;
+                    }
+                }
+            }
         }
         Unlock::Recovery(text) => {
             let key = parse_recovery_key(text).ok_or(Error::WrongPassword)?;
@@ -696,7 +714,7 @@ pub fn unlock(backend: &dyn Backend, h: &Header, how: &Unlock) -> Result<Unlocke
     }
     let (kind, key) = found.ok_or(Error::WrongPassword)?;
     if kind == KIND_DURESS {
-        return Ok(Unlocked { file_key: Secret::new(32), duress: true });
+        return Ok(Unlocked { file_key: Secret::new(32), duress: true, retyped: false });
     }
     if kind != KIND_FILE_KEY || key.len() != 32 {
         return Err(Error::corrupt("bad key slot"));
@@ -707,7 +725,7 @@ pub fn unlock(backend: &dyn Backend, h: &Header, how: &Unlock) -> Result<Unlocke
     if !ct_eq(&mac[..MAC_LEN], &h.raw[end..]) {
         return Err(Error::Tampered);
     }
-    Ok(Unlocked { file_key: key, duress: false })
+    Ok(Unlocked { file_key: key, duress: false, retyped })
 }
 
 fn read_full(r: &mut dyn Read, buf: &mut [u8]) -> Result<usize> {

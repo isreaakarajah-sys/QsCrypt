@@ -24,6 +24,7 @@ pub mod link;
 pub mod pair;
 pub mod part;
 pub mod stego;
+pub mod typing;
 pub mod qsc;
 pub mod qsc2;
 pub mod qvol;

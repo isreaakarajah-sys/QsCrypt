@@ -155,6 +155,7 @@ export const Unlock = {
         if (!r.ok) {
           err.value = r.code === 'host' ? r.message : r.error;
           if (r.code === 'policy') err.value = C.policyText(r.json.reason);
+          if (r.code === 'wrong_password' && kind.value === 'qscrypt') err.value = 'كلمة المرور غير صحيحة. جُرّبت أيضاً كما تكتبها لوحة المفاتيح الأخرى (عربية أو إنجليزية) وبالأرقام من النوع الآخر. انتبه للحروف الكبيرة ولمسافة زائدة.';
           if (r.code === 'wrong_password' || r.code === 'duress') {
             C.logAttempt('vault', props.title || '');
             if (props.path && !props.usb && !props.inside && (await C.countFailure(props.path, r.json.policy))) { C.back(); return; }
@@ -163,6 +164,8 @@ export const Unlock = {
         }
         const roNow = r.ro && r.ro.length > 0;
         const s = await addSession(r.json.handle, props);
+        // Opened only as the other keyboard types the password (the engine tried it).
+        if (r.json.extra && r.json.extra.retyped) C.inform('فُتحت', 'كلمة المرور لم تُكتب هنا كما كُتبت عند الإنشاء: لوحة المفاتيح كانت بلغة أخرى (عربية أو إنجليزية)، أو الأرقام من نوع آخر (123 أو ١٢٣). عرفها QsCrypt ففتحها. لتكون واحدة على كل أجهزتك، غيّرها من قائمة الخزنة.');
         if (remember.value && !creds && hello.value && keyfiles.value.length) C.toast('لا يُحفظ الفتح بـ Windows Hello مع ملفات المفاتيح');
         else if (remember.value && !creds && hello.value && !(kind.value === 'qscrypt' && qsMode.value === 'identity')) {
           try {
@@ -239,7 +242,7 @@ export const Unlock = {
           <div><label class="lbl">ملفات المفاتيح</label><keyfiles v-model="keyfiles"></keyfiles></div>
         </div>
         <div v-if="err" class="note coral" style="margin-top:12px"><i class="ic i-alert"></i><span>{{ err }}</span></div>
-        <div v-else class="note" style="margin-top:14px"><i class="ic i-info"></i><span>{{ kind === 'bitlocker' ? 'يفتح أقراص BitLocker المشفّرة بكلمة مرور أو بمفتاح الاسترداد.' : kind === 'qscrypt' ? 'حاوية QsCrypt: خوارزميتها محفوظة فيها وتُعرف تلقائياً، والمفتاح مشتق بـ Argon2id.' : 'الحاوية تبدو بيانات عشوائية، وهذا طبيعي. يتعرّف التطبيق على صيغتها وخوارزمياتها تلقائياً بعد إدخال كلمة المرور.' }}</span></div>
+        <div v-else class="note" style="margin-top:14px"><i class="ic i-info"></i><span>{{ kind === 'bitlocker' ? 'يفتح أقراص BitLocker المشفّرة بكلمة مرور أو بمفتاح الاسترداد.' : kind === 'qscrypt' ? 'حاوية QsCrypt: خوارزميتها محفوظة فيها وتُعرف تلقائياً، والمفتاح مشتق بـ Argon2id. إن كُتبت كلمة المرور بلوحة مفاتيح أخرى (عربية أو إنجليزية) أو بأرقام ١٢٣ بدل 123 يجرّب QsCrypt ذلك وحده.' : 'الحاوية تبدو بيانات عشوائية، وهذا طبيعي. يتعرّف التطبيق على صيغتها وخوارزمياتها تلقائياً بعد إدخال كلمة المرور.' }}</span></div>
       </div>
       <div>
         <label class="lbl">&nbsp;</label>

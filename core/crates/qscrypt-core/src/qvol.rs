@@ -110,6 +110,8 @@ pub fn read_header(disk: &mut dyn Disk) -> Result<Header> {
 pub struct Opened {
     pub header: Header,
     pub duress: bool,
+    /// Opened with the password as the other keyboard types it (qsc2::Unlocked).
+    pub retyped: bool,
     /// None when the duress password was used.
     pub volume: Option<EncVolume>,
     pub file_key: Option<crate::util::Secret>,
@@ -120,7 +122,7 @@ pub struct Opened {
 pub fn open(backend: &dyn Backend, mut disk: Box<dyn Disk>, header: Header, how: &Unlock, read_only: bool) -> Result<Opened> {
     let u = qsc2::unlock(backend, &header, how)?;
     if u.duress {
-        return Ok(Opened { header, duress: true, volume: None, file_key: None });
+        return Ok(Opened { header, duress: true, retyped: false, volume: None, file_key: None });
     }
     let size = disk.len() / 512 * 512;
     let data = header.stream_len();
@@ -133,7 +135,7 @@ pub fn open(backend: &dyn Backend, mut disk: Box<dyn Disk>, header: Header, how:
     let chain = CipherChain::new(backend, ea_of(&header.policy)?, &key)?;
     // Units are numbered from the start of the data area.
     let vol = EncVolume::with_unit_base(disk, chain, AREA, data, read_only, 0)?;
-    Ok(Opened { header, duress: false, volume: Some(vol), file_key: Some(u.file_key) })
+    Ok(Opened { header, duress: false, retyped: u.retyped, volume: Some(vol), file_key: Some(u.file_key) })
 }
 
 /// Makes the container unrecoverable: both header copies are overwritten.

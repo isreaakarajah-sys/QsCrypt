@@ -542,6 +542,10 @@ fn open_qvol(c: &Call, mut disk: Box<dyn Disk>, ro: bool, tz: i32) -> Result<Str
     let vol = opened.volume.ok_or_else(|| Error::corrupt("container"))?;
     let f = fs::mount(Box::new(vol), ro, tz)?;
     let mut extra = Obj::new().raw("policy", &policy_json(&opened.header));
+    if opened.retyped {
+        // Opened only as the other keyboard types the password (core::typing).
+        extra = extra.bool("retyped", true);
+    }
     if opened.header.policy.auto_open {
         if let Some(k) = &opened.file_key {
             extra = extra.str("fileKey", &hex(k));
@@ -1239,6 +1243,9 @@ fn qsc_decrypt(c: &Call, progress: &mut dyn FnMut(u64, u64) -> bool) -> Result<S
     }
     if h.policy.auto_open {
         out = out.str("fileKey", &hex(&u.file_key));
+    }
+    if u.retyped {
+        out = out.bool("retyped", true);
     }
     Ok(out.end())
 }

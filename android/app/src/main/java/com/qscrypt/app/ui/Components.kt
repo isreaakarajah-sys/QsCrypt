@@ -347,6 +347,20 @@ fun QsField(
                     inner()
                 }
                 if (password) {
+                    // What the dots hide: Arabic letters or Arabic-Indic digits, which another device's keyboard may not type.
+                    val script = when {
+                        value.any { it in '\u0621'..'\u064A' || it in '\u0671'..'\u06D3' } -> "ع"
+                        value.any { it in '\u0660'..'\u0669' || it in '\u06F0'..'\u06F9' } -> "١٢٣"
+                        else -> ""
+                    }
+                    if (script.isNotEmpty() && !shown) {
+                        Text(
+                            script,
+                            style = T.small.copy(color = Qs.mint),
+                            modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(Qs.mint.copy(alpha = 0.12f)).padding(horizontal = 7.dp, vertical = 2.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                    }
                     IconBtn(R.drawable.ic_eye, if (shown) "إخفاء كلمة المرور" else "إظهار كلمة المرور", tint = if (shown) Qs.brass else Qs.muted) { shown = !shown }
                 } else if (trailing != null) {
                     trailing()

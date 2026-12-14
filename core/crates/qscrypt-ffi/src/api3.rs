@@ -2004,6 +2004,67 @@ mod tests {
         }
     }
 
+    /// The calls the Android app makes, in its order, on a QsCrypt container
+    /// made as the PC makes it and as the phone makes it: sniff (on the same
+    /// descriptor), probe, inspect, then open with every argument it sends.
+    #[test]
+    fn a_container_opens_the_way_the_phone_opens_it() {
+        let pw_text = "كلمة-سر 123 Aa!";
+        let ctx = r#""context":{"now":1765800000,"maxSeen":1765800000,"online":false}"#;
+        let made = [
+            // As the phone makes it (NewScreens.kt).
+            r#"{"format":"qscrypt","size":16777216,"fs":"fat","label":"x","quick":true,"password":0,"recovery":false,"recipients":[],"policy":{},"ea":5,"kdf":"normal","src":{"fd":0}}"#,
+            // As the PC makes it, another cipher and a stronger key derivation.
+            r#"{"format":"qscrypt","size":16777216,"fs":"fat","label":"x","quick":true,"password":0,"recovery":true,"recipients":[],"policy":{"padding":true},"ea":1,"kdf":"strong","src":{"fd":0}}"#,
+        ];
+        for (k, args) in made.iter().enumerate() {
+            let path = tmp(&format!("phone-open-{k}.qsv"));
+            let f = File::options().read(true).write(true).create(true).truncate(true).open(&path).unwrap();
+            let r = api2::call("volume.create", args, &[Secret::from_slice(pw_text.as_bytes())], &[f.as_raw_fd()], &mut |_, _| true);
+            assert!(r.contains("\"ok\":true"), "create {k}: {r}");
+            drop(f);
+            // srcFile: sniff, then the same descriptor for the call.
+            let f = File::open(&path).unwrap();
+            let sn = api::sniff(f.as_raw_fd());
+            assert!(sn.contains("\"container\""), "{sn}");
+            let r = api2::call("volume.probe", r#"{"src":{"fd":0}}"#, &[], &[f.as_raw_fd()], &mut |_, _| true);
+            assert!(r.contains("\"kind\":\"qscrypt\""), "probe {k}: {r}");
+            let f = File::open(&path).unwrap();
+            let r = api2::call("qsc.inspect", r#"{"in":0}"#, &[], &[f.as_raw_fd()], &mut |_, _| true);
+            assert!(r.contains("\"ok\":true"), "inspect {k}: {r}");
+            let f = File::options().read(true).write(true).open(&path).unwrap();
+            let _ = api::sniff(f.as_raw_fd());
+            let open = format!(r#"{{"src":{{"fd":0}},"readOnly":false,"tz":120,"format":"auto","pim":0,"prf":0,"useBackup":false,"protectHidden":false,"hiddenPim":0,"unlock":"password","password":0,{ctx}}}"#);
+            let r = api2::call("volume.open", &open, &[Secret::from_slice(pw_text.as_bytes())], &[f.as_raw_fd()], &mut |_, _| true);
+            assert!(r.contains("\"ok\":true"), "open {k}: {r}");
+            api::close_volume(handle(&r));
+            // And a wrong one is refused as such.
+            let r = api2::call("volume.open", &open, &[Secret::from_slice(b"nope")], &[f.as_raw_fd()], &mut |_, _| true);
+            assert!(r.contains("wrong_password"), "{r}");
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    /// A password made on a PC left on the Arabic keyboard ("ضصثقفغ" for the
+    /// keys "qwerty"), typed on a phone's US keyboard, with Arabic-Indic digits.
+    #[test]
+    fn a_password_from_the_other_keyboard_still_opens() {
+        let path = tmp("retyped.qsv");
+        let made = "ضصثقفغ2026";
+        let f = File::options().read(true).write(true).create(true).truncate(true).open(&path).unwrap();
+        let r = api2::call("volume.create", r#"{"format":"qscrypt","size":16777216,"fs":"fat","label":"x","quick":true,"password":0,"src":{"fd":0}}"#, &[Secret::from_slice(made.as_bytes())], &[f.as_raw_fd()], &mut |_, _| true);
+        assert!(r.contains("\"ok\":true"), "{r}");
+        let open = |pw: &str| api2::call("volume.open", r#"{"src":{"fd":0},"format":"auto","unlock":"password","password":0}"#, &[Secret::from_slice(pw.as_bytes())], &[f.as_raw_fd()], &mut |_, _| true);
+        for (typed, retyped) in [(made, false), ("qwerty2026", true), ("ضصثقفغ٢٠٢٦", true), ("qwerty٢٠٢٦", true)] {
+            let r = open(typed);
+            assert!(r.contains("\"ok\":true"), "{typed}: {r}");
+            assert_eq!(r.contains("\"retyped\":true"), retyped, "{typed}: {r}");
+            api::close_volume(handle(&r));
+        }
+        assert!(open("qwerty2025").contains("wrong_password"));
+        let _ = std::fs::remove_file(path);
+    }
+
     #[test]
     fn a_container_made_inside_a_video() {
         let (pv, po) = (tmp("made-cover.mp4"), tmp("made-out.mp4"));

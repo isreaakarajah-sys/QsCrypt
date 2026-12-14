@@ -172,6 +172,10 @@ fun UnlockScreen(container: Container, usb: UsbTarget? = null) {
 
     fun opened(r: Reply) {
         val info = VolumeInfo.from(r.json)
+        // Opened only as the other keyboard types the password (the engine tried it).
+        if (info.extra.optBoolean("retyped")) {
+            Toast.makeText(context, "فُتحت، لكن كلمة المرور كُتبت هنا بلوحة مفاتيح أخرى (عربية أو إنجليزية) أو بأرقام من نوع آخر (123 أو ١٢٣) غير التي أُنشئت بها.", Toast.LENGTH_LONG).show()
+        }
         password = ""
         hiddenPassword = ""
         info.extra.optString("fileKey").takeIf { it.isNotEmpty() && fileId.isNotEmpty() }?.let { FileKeys.put(context, fileId, it) }
@@ -265,7 +269,7 @@ fun UnlockScreen(container: Container, usb: UsbTarget? = null) {
                             error = "كلمة المرور غير صحيحة. بقيت ${max - n} من $max محاولات قبل الإتلاف."
                         }
                     } else {
-                        error = r.error
+                        error = "كلمة المرور غير صحيحة. جُرّبت أيضاً كما تكتبها لوحة المفاتيح الأخرى (عربية أو إنجليزية) وبالأرقام من النوع الآخر. انتبه للحروف الكبيرة والمسافات."
                     }
                 }
                 else -> error = r.error

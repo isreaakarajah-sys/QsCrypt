@@ -474,3 +474,4 @@ img, svg, video, canvas { max-width: 100%; }
 .newlooks .look { padding: 9px 6px; gap: 3px; }
 .newlooks .look .t-mono { font-size: 10px; }
 .look .t-mono { direction: ltr; unicode-bidi: isolate; }
+.qpw-script { display: inline-flex; align-items: center; height: 22px; padding: 0 7px; border-radius: 6px; background: rgba(127, 209, 166, .12); color: var(--mint); font: 12px/1 var(--f-xl); flex: none; animation: fade .2s; }

@@ -255,6 +255,13 @@ export const QsPassword = {
     const dotAt = (i) => (n.value - i - 0.5) * pitch.value - off.value; // from the right end
     const caretAt = computed(() => (n.value - selB.value) * pitch.value - off.value);
     const level = computed(() => strength(value.value));
+    // What the dots hide: Arabic letters or Arabic-Indic digits (another device's keyboard may not type them).
+    const script = computed(() => {
+      const v = value.value;
+      if (/[\u0621-\u064A\u0671-\u06D3]/.test(v)) return 'ع';
+      if (/[\u0660-\u0669\u06F0-\u06F9]/.test(v)) return '١٢٣';
+      return '';
+    });
     const matchState = computed(() => {
       if (props.match === null || !value.value) return '';
       if (value.value === props.match) return 'ok';
@@ -298,7 +305,7 @@ export const QsPassword = {
     });
     onBeforeUnmount(() => { cancelAnimationFrame(raf); if (ro) ro.disconnect(); });
     watch(() => props.modelValue, () => nextTick(sync));
-    return { show, caps, focus, el, track, selA, selB, n, pitch, dotAt, caretAt, level, matchState, STRENGTH, keys, onFocus, onBlur, place, toggle, gen };
+    return { show, caps, focus, el, track, selA, selB, n, pitch, dotAt, caretAt, level, matchState, STRENGTH, script, keys, onFocus, onBlur, place, toggle, gen };
   },
   template: `<div class="qpw" :class="{focus, error, disabled, lg, shown: show, ok: matchState === 'ok', bad: matchState === 'bad'}">
     <div class="qpw-box">
@@ -313,6 +320,7 @@ export const QsPassword = {
         </div>
       </div>
       <span v-if="caps && focus" class="qpw-caps" title="Caps Lock مفعّل"><i class="ic s14 i-alert"></i>Caps</span>
+      <span v-if="script && !show" class="qpw-script" :title="script === 'ع' ? 'فيها حروف عربية: لوحة المفاتيح عربية الآن' : 'فيها أرقام عربية (١٢٣)'">{{ script }}</span>
       <i v-if="matchState === 'bad'" class="ic s16 i-close qpw-bad" title="غير متطابقة"></i>
       <button v-if="generate" type="button" class="qpw-btn" tabindex="-1" title="كلمة مرور قوية عشوائية" @mousedown.prevent @click="gen">
         <svg viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="17" height="17" rx="4"/><circle cx="8.5" cy="8.5" r="1.3"/><circle cx="15.5" cy="8.5" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="8.5" cy="15.5" r="1.3"/><circle cx="15.5" cy="15.5" r="1.3"/></svg>
