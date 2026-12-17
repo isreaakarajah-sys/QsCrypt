@@ -36,9 +36,16 @@ setInterval(() => (S.now = Date.now()), 30_000);
 
 // ------------------------------------------------------------------ Arabic texts
 
+/** Why "online": the connection Windows says reaches the internet, and what to do. */
+export function onlineText(lead, then = 'ثم حاول') {
+  const via = (S.netVia || []).filter(Boolean);
+  const where = via.length ? ` (ويندوز يرى أن «${via.join('» و«')}» يصل إلى الإنترنت)` : '';
+  return `${lead}${where}. افصله أو أطفئ الواي فاي ${then}. الشبكة التي لا إنترنت فيها لا تُحسب.`;
+}
+
 export function policyText(reason) {
   switch (reason) {
-    case 'online': return 'هذا الملف لا يُفتح والجهاز متصل بالإنترنت. افصل الشبكة ثم حاول.';
+    case 'online': return onlineText('هذا الملف لا يُفتح والجهاز متصل بالإنترنت');
     case 'expired': return 'انتهت صلاحية هذا الملف.';
     case 'clock': return 'ساعة الجهاز أُرجعت إلى الوراء، لذلك يُعامل الملف كمنتهي الصلاحية.';
     case 'device': return 'هذا الملف مربوط بجهاز آخر، ولا يُفتح إلا عليه.';
@@ -261,8 +268,8 @@ export class Call {
     return this;
   }
   async run({ job, progress } = {}) {
-    // Whether Windows reports a network connection (a local query, no traffic).
-    if (this.needOnline) { try { this.args.context.online = await invoke('net_online'); } catch { this.args.context.online = false; } }
+    // Whether Windows reports a working internet connection (a local query, no traffic).
+    if (this.needOnline) await this.checkOnline();
     const id = job || (progress ? newJobId() : undefined);
     const off = id && progress ? onProgress(id, progress) : null;
     try {
@@ -276,8 +283,12 @@ export class Call {
       for (const b of this.blobs) b.fill(0);
     }
   }
+  async checkOnline() {
+    try { this.args.context.online = await invoke('net_online'); } catch { this.args.context.online = false; }
+    S.netVia = this.args.context.online ? await invoke('net_via').catch(() => []) : [];
+  }
   async bytes() {
-    if (this.needOnline) { try { this.args.context.online = await invoke('net_online'); } catch { this.args.context.online = false; } }
+    if (this.needOnline) await this.checkOnline();
     try {
       const r = await invoke('engine_bytes', { method: this.method, args: JSON.stringify(this.args), blobs: this.blobs, files: this.files });
       const b = new Uint8Array(r);

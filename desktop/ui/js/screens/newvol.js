@@ -199,7 +199,7 @@ export const NewVolume = {
       if (!opened.ok) {
         C.rememberContainer({ key: props.usb ? props.usb.key : C.fileKey(f.path), kind: props.usb ? 'usb' : 'file', path: f.path, name: where.title, size: bytes.value, format: format.value, ...(region ? { carrier: true } : {}) });
         C.inform('تم الإنشاء', opened.code === 'policy' && opened.json.reason === 'online'
-          ? 'أُنشئت الحاوية سليمة، لكنها «لا تُفتح مع إنترنت» والجهاز متصل الآن، فلم تُفتح. افصل الشبكة ثم افتحها من «خزناتي».'
+          ? C.onlineText('أُنشئت الحاوية سليمة، لكنها «لا تُفتح مع إنترنت» والجهاز متصل بالإنترنت الآن فلم تُفتح', 'ثم افتحها من «خزناتي»')
           : 'تم الإنشاء، لكن تعذّر فتحه الآن: ' + opened.error);
         C.back();
         return;

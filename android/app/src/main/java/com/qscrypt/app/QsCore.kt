@@ -286,7 +286,7 @@ fun errorText(code: String, message: String): String = when (code) {
 }
 
 fun policyText(reason: String): String = when (reason) {
-    "online" -> "هذا الملف لا يُفتح والجهاز متصل بالإنترنت. افصل الواي فاي والبيانات ثم حاول."
+    "online" -> Net.advice("هذا الملف لا يُفتح والجهاز متصل بالإنترنت")
     "expired" -> "انتهت صلاحية هذا الملف."
     "clock" -> "ساعة الجهاز أُرجعت إلى الوراء، لذلك يُعامل الملف كمنتهي الصلاحية."
     else -> "سياسة الملف تمنع فتحه الآن."

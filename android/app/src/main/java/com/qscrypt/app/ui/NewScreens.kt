@@ -573,7 +573,7 @@ fun NewContainerScreen(format: String, usb: UsbTarget? = null) {
                 AppState.replaceTop(Screen.Vault(info.handle))
             } else {
                 message = if (opened.code == "policy" && opened.json.optString("reason") == "online") {
-                    "أُنشئت الحاوية سليمة، لكنها «بلا إنترنت فقط» والهاتف متصل الآن، فلم تُفتح. افصل الواي فاي والبيانات (وضع الطيران) ثم افتحها من «خزناتي»."
+                    com.qscrypt.app.Net.advice("أُنشئت الحاوية سليمة، لكنها «بلا إنترنت فقط» والهاتف متصل بالإنترنت الآن فلم تُفتح", "ثم افتحها من «خزناتي»")
                 } else {
                     "تم الإنشاء، لكن تعذّر فتحه الآن: ${opened.error}"
                 }

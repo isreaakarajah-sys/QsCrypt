@@ -33,4 +33,5 @@ qscrypt-ffi = { path = "../../core/crates/qscrypt-ffi" }
 
 [target.'cfg(windows)'.dependencies]
 # Windows Hello (the same crate and features as KAMAL OS).
-windows = { version = "0.58", features = ["Foundation", "Security_Credentials", "Security_Cryptography", "Storage_Streams"] }
+# The network state for "offline only" files (Networking_Connectivity: what the taskbar's "No internet" reads).
+windows = { version = "0.58", features = ["Foundation", "Foundation_Collections", "Networking_Connectivity", "Security_Credentials", "Security_Cryptography", "Storage_Streams"] }

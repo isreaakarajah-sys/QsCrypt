@@ -240,13 +240,48 @@ pub fn idle_ms() -> u64 {
 
 // ---------------------------------------------------------------- network state
 
-/// Whether Windows reports a network connection. A local query of the
-/// system's state: QsCrypt sends nothing and connects nowhere. Used by
-/// QsCrypt files that must not open while the device is online.
+/// The connections through which Windows reaches the internet, by name
+/// ("Wi-Fi", "Ethernet 2"…): what Windows itself judges (the check behind the
+/// taskbar's "No internet"). A network without internet (a router with no
+/// line, a virtual adapter) is not one. None if Windows could not be asked.
+/// A local query of the system's state: QsCrypt sends nothing.
+pub fn internet_connections() -> Option<Vec<String>> {
+    use windows::Networking::Connectivity::{ConnectionProfile, NetworkConnectivityLevel, NetworkInformation};
+    let mut out: Vec<String> = Vec::new();
+    let mut add = |p: &ConnectionProfile| {
+        if p.GetNetworkConnectivityLevel().map(|l| l == NetworkConnectivityLevel::InternetAccess).unwrap_or(false) {
+            let name = p.ProfileName().map(|n| n.to_string()).unwrap_or_default();
+            if !out.contains(&name) {
+                out.push(name);
+            }
+        }
+    };
+    // The connection Windows uses for the internet (none: an error here)…
+    if let Ok(p) = NetworkInformation::GetInternetConnectionProfile() {
+        add(&p);
+    }
+    // …and every other one, in case another adapter also reaches it.
+    let all = NetworkInformation::GetConnectionProfiles().ok()?;
+    for i in 0..all.Size().unwrap_or(0) {
+        if let Ok(p) = all.GetAt(i) {
+            add(&p);
+        }
+    }
+    Some(out)
+}
+
+/// Whether the device is online, for QsCrypt files that must not open while
+/// it is: a working internet connection, as Windows reports it. Only if
+/// Windows cannot say does the older test answer (any network at all).
 pub fn online() -> bool {
-    let mut flags = 0u32;
-    // SAFETY: a plain query with a valid out pointer.
-    unsafe { InternetGetConnectedState(&mut flags, 0) != 0 }
+    match internet_connections() {
+        Some(c) => !c.is_empty(),
+        None => {
+            let mut flags = 0u32;
+            // SAFETY: a plain query with a valid out pointer.
+            unsafe { InternetGetConnectedState(&mut flags, 0) != 0 }
+        }
+    }
 }
 
 // ---------------------------------------------------------------- file types

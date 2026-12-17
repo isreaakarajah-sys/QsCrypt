@@ -283,6 +283,7 @@ fn run(elevated_restart: bool) {
             idle_ms,
             session_locked,
             net_online,
+            net_via,
             dokany_setup,
             app::state_read,
             app::state_write,
@@ -523,10 +524,17 @@ fn session_locked() -> bool {
     win::session_locked()
 }
 
-/// For QsCrypt files that refuse to open online (local query, no traffic).
+/// For QsCrypt files that refuse to open online: whether Windows reports a
+/// working internet connection (a local query, no traffic; off the UI thread).
 #[tauri::command]
-fn net_online() -> bool {
-    win::online()
+async fn net_online() -> bool {
+    engine::blocking(win::online).await.unwrap_or(true)
+}
+
+/// The connections that reach the internet, by name: which one to cut.
+#[tauri::command]
+async fn net_via() -> Vec<String> {
+    engine::blocking(|| win::internet_connections().unwrap_or_default()).await.unwrap_or_default()
 }
 
 /// Starts the Dokany installer found next to QsCrypt.exe (it asks for administrator rights).

@@ -287,7 +287,7 @@ fun ProtectionEditor(p: Protection, container: Boolean, hasIdentity: Boolean, ha
     Text("كلها مطفأة افتراضياً. اضغط على أي ميزة لقراءة عواقبها.", style = T.small)
     Gap(10.dp)
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(Qs.surface)) {
-        ProtectionRow(R.drawable.ic_wifioff, "بلا إنترنت فقط", "لا يُفتح والجهاز متصل بالشبكة", p.offlineOnly, p.offlineDestroy,
+        ProtectionRow(R.drawable.ic_wifioff, "بلا إنترنت فقط", "لا يُفتح والجهاز متصل بالإنترنت", p.offlineOnly, p.offlineDestroy,
             Risk("بلا إنترنت فقط", "إن فُتح والجهاز متصل بالواي فاي أو البيانات، يُتلف الملف فوراً (أو يُرفض فتحه، حسب اختيارك). الإتلاف نهائي ولا رجعة فيه، حتى لو كان الاتصال غير مقصود. تنفّذ هذه السياسة تطبيقات QsCrypt فقط."),
             onChange = { p.offlineOnly = it }) { ActionChoice(p.offlineDestroy) { p.offlineDestroy = it } }
         Line()
