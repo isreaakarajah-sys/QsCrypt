@@ -1224,10 +1224,43 @@ pub fn carried(f: &mut std::fs::File) -> Option<(u64, u64)> {
     qscrypt_core::qvol::is_container(&head).then_some((start, size))
 }
 
+/// Copies a real file (a video, a picture, a PDF) to the start of `out`, to
+/// its end whatever its announced size: one from a gallery app may be a pipe
+/// with no size that cannot seek. Refuses one that already carries a
+/// container, and pads with zeros to 4 KiB. The container's start in `out`.
+pub(crate) fn copy_cover(cover: &mut dyn Read, out: &mut BufWriter<std::fs::File>, total: u64, progress: &mut dyn FnMut(u64, u64) -> bool) -> Result<u64> {
+    let mut buf = vec![0u8; 1 << 20];
+    let mut len = 0u64;
+    loop {
+        let n = match cover.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e.into()),
+        };
+        out.write_all(&buf[..n])?;
+        len += n as u64;
+        if !progress(len, total.max(len)) {
+            return Err(Error::Cancelled);
+        }
+    }
+    out.flush()?;
+    if len == 0 {
+        return Err(Error::invalid("the chosen file is empty"));
+    }
+    if carried(out.get_mut()).is_some() {
+        return Err(Error::invalid("this file already carries a container"));
+    }
+    out.get_mut().seek(SeekFrom::End(0))?;
+    let start = len.div_ceil(4096) * 4096;
+    out.write_all(&vec![0u8; (start - len) as usize])?;
+    Ok(start)
+}
+
 fn carry(c: &Call, progress: &mut dyn FnMut(u64, u64) -> bool) -> Result<String> {
     let mut cover = api2::reader(c, "cover")?;
     let mut input = api2::reader(c, "in")?;
-    let cover_len = cover.get_ref().metadata().map(|m| m.len()).unwrap_or(0);
+    let cover_hint = cover.get_ref().metadata().map(|m| m.len()).unwrap_or(0);
     let size = input.get_ref().metadata().map(|m| m.len()).unwrap_or(0);
     {
         let mut head = [0u8; 512];
@@ -1237,35 +1270,25 @@ fn carry(c: &Call, progress: &mut dyn FnMut(u64, u64) -> bool) -> Result<String>
         }
         input.seek(SeekFrom::Start(0))?;
     }
-    if carried(cover.get_mut()).is_some() {
-        return Err(Error::invalid("this file already carries a container"));
-    }
-    cover.seek(SeekFrom::Start(0))?;
     let out_fd = c.fd("out").ok_or_else(|| Error::invalid("missing output"))?;
     let out_file = file_from_fd(out_fd)?;
     let _ = out_file.set_len(0);
     let mut out = BufWriter::with_capacity(1 << 20, out_file);
-    let total = cover_len + size;
-    let mut done = 0u64;
+    let total = cover_hint + size;
+    let start = copy_cover(&mut cover, &mut out, total, progress)?;
+    let mut done = start;
     let mut buf = vec![0u8; 1 << 20];
-    for (r, n) in [(&mut cover as &mut dyn Read, cover_len), (&mut input as &mut dyn Read, size)] {
-        let mut left = n;
-        while left > 0 {
-            let want = (left as usize).min(buf.len());
-            r.read_exact(&mut buf[..want])?;
-            out.write_all(&buf[..want])?;
-            left -= want as u64;
-            done += want as u64;
-            if !progress(done, total) {
-                return Err(Error::Cancelled);
-            }
-        }
-        if n == cover_len && done == cover_len {
-            let pad = (4096 - cover_len % 4096) % 4096;
-            out.write_all(&vec![0u8; pad as usize])?;
+    let mut left = size;
+    while left > 0 {
+        let want = (left as usize).min(buf.len());
+        input.read_exact(&mut buf[..want])?;
+        out.write_all(&buf[..want])?;
+        left -= want as u64;
+        done += want as u64;
+        if !progress(done, total.max(done)) {
+            return Err(Error::Cancelled);
         }
     }
-    let start = cover_len.div_ceil(4096) * 4096;
     let mut t = Vec::with_capacity(32);
     t.extend_from_slice(CARRY_MAGIC);
     t.extend_from_slice(&start.to_le_bytes());
@@ -2062,6 +2085,54 @@ mod tests {
             api::close_volume(handle(&r));
         }
         assert!(open("qwerty2025").contains("wrong_password"));
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// A gallery app may hand over a picture as a pipe: no size, no seeking.
+    #[test]
+    fn a_container_made_inside_a_piped_picture() {
+        let po = tmp("piped-out.jpg");
+        let picture: Vec<u8> = (0..50_000u32).map(|i| (i * 7) as u8).collect();
+        let (rd, mut wr) = std::io::pipe().unwrap();
+        let feed = picture.clone();
+        let writer = std::thread::spawn(move || {
+            use std::io::Write as _;
+            wr.write_all(&feed).unwrap();
+        });
+        let out = File::options().read(true).write(true).create(true).truncate(true).open(&po).unwrap();
+        let pw = Secret::from_slice(b"pw");
+        let r = api2::call(
+            "volume.create",
+            r#"{"src":{"fd":0},"cover":1,"format":"qscrypt","size":4194304,"password":0,"fs":"fat","quick":true}"#,
+            &[pw.clone()],
+            &[out.as_raw_fd(), rd.as_raw_fd()],
+            &mut |_, _| true,
+        );
+        writer.join().unwrap();
+        assert!(r.contains("\"ok\":true") && r.contains("\"start\":53248"), "{r}");
+        let bytes = std::fs::read(&po).unwrap();
+        assert_eq!(&bytes[..picture.len()], &picture[..]);
+        let mut f = File::open(&po).unwrap();
+        assert_eq!(carried(&mut f), Some((53248, 4 << 20)));
+        let _ = std::fs::remove_file(po);
+    }
+
+    /// Offline only, destroy if opened online: the app's own first opening,
+    /// right after making it, only refuses ("noDestroy"); a later one destroys.
+    #[test]
+    fn the_first_opening_after_making_never_destroys() {
+        let path = tmp("offline-only.qsv");
+        let pw = Secret::from_slice(b"pw");
+        let f = File::options().read(true).write(true).create(true).truncate(true).open(&path).unwrap();
+        let r = api2::call("volume.create", r#"{"format":"qscrypt","size":16777216,"fs":"fat","quick":true,"password":0,"policy":{"offlineOnly":"destroy"},"src":{"fd":0}}"#, &[pw.clone()], &[f.as_raw_fd()], &mut |_, _| true);
+        assert!(r.contains("\"ok\":true"), "{r}");
+        let online = r#""context":{"online":true}"#;
+        let r = api2::call("volume.open", &format!(r#"{{"src":{{"fd":0}},"format":"auto","unlock":"password","password":0,"noDestroy":true,{online}}}"#), &[pw.clone()], &[f.as_raw_fd()], &mut |_, _| true);
+        assert!(r.contains("\"code\":\"policy\"") && r.contains("\"action\":\"refuse\""), "{r}");
+        // Still whole: offline, it opens.
+        let r = api2::call("volume.open", r#"{"src":{"fd":0},"format":"auto","unlock":"password","password":0,"context":{"online":false}}"#, &[pw.clone()], &[f.as_raw_fd()], &mut |_, _| true);
+        assert!(r.contains("\"ok\":true"), "{r}");
+        api::close_volume(handle(&r));
         let _ = std::fs::remove_file(path);
     }
 

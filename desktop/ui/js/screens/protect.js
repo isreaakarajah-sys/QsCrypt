@@ -8,8 +8,9 @@ import { S } from '../core.js';
 
 export function newProtection() {
   return reactive({
-    offlineOnly: false, offlineDestroy: true,
-    expiry: false, expiryDays: '7', expiryDestroy: true,
+    // Refuse rather than destroy unless chosen: a computer is online most of the time.
+    offlineOnly: false, offlineDestroy: false,
+    expiry: false, expiryDays: '7', expiryDestroy: false,
     openOnce: false, attempts: false, attemptsN: '5', autoOpen: false,
     duress: false, duressPassword: '', recovery: false, sign: false,
     recipients: [], includeMe: true, friendsReadOnly: false,

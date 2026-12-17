@@ -188,7 +188,9 @@ export const NewVolume = {
       if (qs.value && !f.pw) { o.put('unlock', 'identity').blob('identity', await C.secretRead('identity')); await addSharedKeys(o); }
       else o.put('unlock', 'password').blob('password', C.utf8(f.pw)).blob('keyfiles', vc.value ? await C.packKeyfiles(f.keyfiles) : null);
       if (f.hidden && vc.value) o.put('protectHidden', true).blob('hiddenPassword', C.utf8(f.hpw)).put('hiddenPim', parseInt(f.hpim, 10) || 0).blob('hiddenKeyfiles', await C.packKeyfiles(f.hkeyfiles));
-      o.context();
+      // The first opening of what was just made: a policy may refuse it (offline
+      // only, the computer online), never destroy it.
+      o.context().put('noDestroy', true);
       if (props.usb) o.srcUsb(props.usb); else o.src(f.path, 'rw', region);
       const opened = await o.run();
       f.pw = ''; f.confirm = ''; f.hpw = ''; f.hconfirm = '';
@@ -196,11 +198,13 @@ export const NewVolume = {
       const where = props.usb ? { usb: props.usb, title: props.usb.title } : { path: f.path, title: C.baseName(f.path), size: bytes.value, ...(region ? { carrier: region } : {}) };
       if (!opened.ok) {
         C.rememberContainer({ key: props.usb ? props.usb.key : C.fileKey(f.path), kind: props.usb ? 'usb' : 'file', path: f.path, name: where.title, size: bytes.value, format: format.value, ...(region ? { carrier: true } : {}) });
-        C.inform('تم الإنشاء', 'تم الإنشاء، لكن تعذّر فتحه الآن: ' + opened.error);
+        C.inform('تم الإنشاء', opened.code === 'policy' && opened.json.reason === 'online'
+          ? 'أُنشئت الحاوية سليمة، لكنها «لا تُفتح مع إنترنت» والجهاز متصل الآن، فلم تُفتح. افصل الشبكة ثم افتحها من «خزناتي».'
+          : 'تم الإنشاء، لكن تعذّر فتحه الآن: ' + opened.error);
         C.back();
         return;
       }
-      const s = await addSession(opened.json.handle, where);
+      const s = await addSession(opened.json.handle, where, { fresh: true });
       C.toast(props.usb ? 'شُفّر القرص وفُتح' : disguised.value ? `أُنشئت الحاوية مموّهة («${C.baseName(f.path)}») وفُتحت` : 'أُنشئت الحاوية وفُتحت', 'ok');
       if (f.fill === 1 && !f.hidden) startFill(s);
       C.replace('Vault', { handle: s.handle, path: '/' });

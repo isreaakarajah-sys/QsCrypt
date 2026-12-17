@@ -515,7 +515,14 @@ fn open_qvol(c: &Call, mut disk: Box<dyn Disk>, ro: bool, tz: i32) -> Result<Str
     // A contact's key opens it read-only when the owner chose so.
     let by_contact = c.args.get("unlock").str_or("") == "identity";
     let ro = ro || (header.policy.friends_read_only && by_contact);
-    let verdict = header.evaluate(&context(c));
+    let mut verdict = header.evaluate(&context(c));
+    // The app opening a container it has just made ("noDestroy"): a policy
+    // may refuse it (offline only, the phone online), never destroy it.
+    if c.args.get("noDestroy").bool_or(false) {
+        if let Verdict::Destroy(w) = verdict {
+            verdict = Verdict::Refuse(w);
+        }
+    }
     if let Some(j) = verdict_json(&verdict, &header) {
         if matches!(verdict, Verdict::Destroy(_)) {
             if !ro {
@@ -576,27 +583,23 @@ fn file_target(c: &Call, size: u64) -> Result<Box<dyn Disk>> {
 /// output, then zeros to 4 KiB, then the container; the trailer that marks it
 /// is written once the container is made (see api3::carried). No copy of the
 /// container is ever made. (the container's region, its start, its size).
-fn carry_target(c: &Call, size: u64) -> Result<Option<(Box<dyn Disk>, u64, u64)>> {
+fn carry_target(c: &Call, size: u64, progress: &mut dyn FnMut(u64, u64) -> bool) -> Result<Option<(Box<dyn Disk>, u64, u64)>> {
     let a = &c.args;
     if a.get("format").str_or("") != "qscrypt" || c.fd("cover").is_none() || a.get("src").get("usb").as_i64().is_some() {
         return Ok(None);
     }
     let mut cover = reader(c, "cover")?;
-    if crate::api3::carried(cover.get_mut()).is_some() {
-        return Err(Error::invalid("this file already carries a container"));
-    }
-    cover.seek(SeekFrom::Start(0))?;
-    let cover_len = cover.get_ref().metadata().map(|m| m.len()).unwrap_or(0);
+    let hint = cover.get_ref().metadata().map(|m| m.len()).unwrap_or(0);
     let i = a.get("src").get("fd").i64_or(0);
     let fd = *c.fds.get(i.max(0) as usize).ok_or_else(|| Error::invalid("missing file descriptor"))?;
-    {
+    let start = {
         let mut out = BufWriter::with_capacity(1 << 20, file_from_fd(fd)?);
         out.get_ref().set_len(0)?;
         out.seek(SeekFrom::Start(0))?;
-        std::io::copy(&mut cover, &mut out)?;
+        let start = crate::api3::copy_cover(&mut cover, &mut out, hint, progress)?;
         out.flush()?;
-    }
-    let start = cover_len.div_ceil(4096) * 4096;
+        start
+    };
     let len = size / 512 * 512;
     let mut d = disk_from_fd(fd, false)?;
     d.set_len(start + len)?;
@@ -630,7 +633,7 @@ fn volume_create(c: &Call, progress: &mut dyn FnMut(u64, u64) -> bool) -> Result
     if vhd_image {
         size = vhd::image_size(size);
     }
-    let (mut disk, carry) = match carry_target(c, size)? {
+    let (mut disk, carry) = match carry_target(c, size, progress)? {
         Some((d, start, len)) => (d, Some((start, len))),
         None => (file_target(c, size)?, None),
     };

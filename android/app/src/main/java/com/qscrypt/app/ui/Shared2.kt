@@ -159,10 +159,11 @@ fun RecoveryKeyDialog(title: String, key: String, note: String, onDone: () -> Un
 /** Every option starts off; switching a destructive one on asks first. */
 class Protection {
     var offlineOnly by mutableStateOf(false)
-    var offlineDestroy by mutableStateOf(true)
+    // Refuse rather than destroy, unless chosen: a phone is online most of the time.
+    var offlineDestroy by mutableStateOf(false)
     var expiry by mutableStateOf(false)
     var expiryDays by mutableStateOf("7")
-    var expiryDestroy by mutableStateOf(true)
+    var expiryDestroy by mutableStateOf(false)
     var openOnce by mutableStateOf(false)
     var attempts by mutableStateOf(false)
     var attemptsN by mutableStateOf("5")

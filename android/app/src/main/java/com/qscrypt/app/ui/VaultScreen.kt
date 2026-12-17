@@ -180,6 +180,7 @@ fun VaultScreen(handle: Long, path: String) {
     var renameFor by remember { mutableStateOf<Entry?>(null) }
     var deleteNames by remember { mutableStateOf<List<String>?>(null) }
     var cannotView by remember { mutableStateOf<Entry?>(null) }
+    var driveHelp by remember { mutableStateOf(false) }
     var pendingExport by remember { mutableStateOf<Entry?>(null) }
     var pendingTreeExport by remember { mutableStateOf<List<Entry>?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
@@ -190,6 +191,8 @@ fun VaultScreen(handle: Long, path: String) {
     var confirmClose by remember { mutableStateOf(false) }
     val selecting = selected.isNotEmpty()
     val readOnly = info.readOnly
+    // Offered as a drive to other apps (the provider): every vault but a view-only one.
+    val asDrive = info.extra.optJSONObject("policy")?.optBoolean("viewOnly") != true
     val ended: (Jobs.Job) -> Unit = { refresh++ }
 
     BackHandler(enabled = selecting) { selected = emptySet() }
@@ -279,6 +282,7 @@ fun VaultScreen(handle: Long, path: String) {
             isVideo(e.name) || isAudio(e.name) -> AppState.push(Screen.Media(handle, p, e.name, e.size))
             isPdf(e.name) -> AppState.push(Screen.Pdf(handle, p, e.name, e.size))
             isText(e.name) -> AppState.push(Screen.Viewer(handle, p, e.name, e.size))
+            isOffice(e.name) && asDrive -> openWithApp(context, session, p, e.name)
             else -> cannotView = e
         }
     }
@@ -387,6 +391,9 @@ fun VaultScreen(handle: Long, path: String) {
                     IconBtn(if (grid) R.drawable.ic_doc else R.drawable.ic_image, if (grid) "عرض كقائمة" else "عرض كشبكة صور", tint = Qs.muted) {
                         grid = !grid
                         Prefs.gridView = grid
+                    }
+                    if (asDrive) IconBtn(R.drawable.ic_drive, "افتحها كقرص في تطبيق الملفات", tint = Qs.muted) {
+                        if (!openInFiles(context, session)) driveHelp = true
                     }
                     if (!session.plain) IconBtn(R.drawable.ic_sliders, "أدوات الخزنة", tint = Qs.muted) { tools = true }
                     Row(
@@ -530,6 +537,7 @@ fun VaultScreen(handle: Long, path: String) {
                             onCut = { selected = setOf(e.name); toClipboard(true) },
                             onRename = { renameFor = e },
                             onDelete = { deleteNames = listOf(e.name) },
+                            onOpenWith = if (asDrive && !e.dir) ({ openWithApp(context, session, childPath(path, e.name), e.name) }) else null,
                         )
                     }
                     item { Gap(16.dp) }
@@ -695,15 +703,25 @@ fun VaultScreen(handle: Long, path: String) {
         } else {
             QsAlert(
                 title = e.name,
-                text = "لا يُعرض هذا النوع داخل التطبيق. يمكنك تصديره وفتحه بتطبيق آخر، علماً أن النسخة المصدّرة تكون غير مشفّرة.",
-                confirm = "تصدير",
+                text = if (asDrive) "لا يُعرض هذا النوع داخل التطبيق. افتحه بتطبيق آخر يقرؤه من الخزنة مباشرة دون نسخه إلى الهاتف، أو صدّره نسخة غير مشفّرة." else "لا يُعرض هذا النوع داخل التطبيق. يمكنك تصديره وفتحه بتطبيق آخر، علماً أن النسخة المصدّرة تكون غير مشفّرة.",
+                confirm = if (asDrive) "فتح بتطبيق آخر" else "تصدير",
                 onConfirm = {
                     cannotView = null
-                    export(e)
+                    if (asDrive) openWithApp(context, session, childPath(path, e.name), e.name) else export(e)
                 },
                 onDismiss = { cannotView = null },
             )
         }
+    }
+    if (driveHelp) {
+        QsAlert(
+            title = "الخزنة كقرص",
+            text = "ما دامت الخزنة مفتوحة تظهر كقرص باسمها في كل تطبيق يفتح الملفات: من «فتح» أو «استعراض» في MobiOffice أو أي تطبيق، اختر «${session.container.name}» من القائمة الجانبية. تطبيق «ملفاتي» من سامسونج لا يعرض أقراص التطبيقات؛ استعمل «الملفات» من جوجل أو نافذة الفتح في التطبيق نفسه.",
+            confirm = "حسناً",
+            onConfirm = { driveHelp = false },
+            onDismiss = { driveHelp = false },
+            dismiss = null,
+        )
     }
     if (confirmClose) {
         QsAlert(
@@ -786,6 +804,7 @@ private fun FileRow(
     onCut: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
+    onOpenWith: (() -> Unit)? = null,
 ) {
     var menu by remember { mutableStateOf(false) }
     Box(Modifier.background(if (selected) Qs.brass.copy(alpha = 0.12f) else androidx.compose.ui.graphics.Color.Transparent)) {
@@ -812,6 +831,7 @@ private fun FileRow(
         Box(Modifier.fillMaxWidth().height(1.dp).background(Qs.line).align(Alignment.BottomCenter))
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = Qs.surface) {
             DropdownMenuItem(text = { Text(if (e.dir) "فتح" else "عرض", style = T.item) }, onClick = { menu = false; onOpen() })
+            if (onOpenWith != null) DropdownMenuItem(text = { Text("فتح بتطبيق آخر (دون نسخ)", style = T.item) }, onClick = { menu = false; onOpenWith() })
             DropdownMenuItem(text = { Text("تحديد", style = T.item) }, onClick = { menu = false; onLongClick() })
             DropdownMenuItem(text = { Text("نسخ إلى خزنة أو مجلد", style = T.item) }, onClick = { menu = false; onCopy() })
             if (!readOnly) DropdownMenuItem(text = { Text("نقل (قص)", style = T.item) }, onClick = { menu = false; onCut() })
@@ -973,4 +993,43 @@ private fun FoundRow(f: Found, from: String, onOpen: () -> Unit) {
         }
         if (!e.dir) Text(humanSize(e.size), style = T.small)
     }
+}
+
+/** Office documents: opened straight in another app (MobiOffice, Office...). */
+private val OFFICE = setOf("doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "rtf", "csv")
+
+private fun isOffice(name: String) = name.substringAfterLast('.', "").lowercase() in OFFICE
+
+/**
+ * A vault file in another app (MobiOffice for a spreadsheet, say): the app
+ * reads it through QsCrypt's provider, decrypted as it reads, and saves back
+ * into the vault when the vault is writable. Nothing is copied to the phone
+ * by QsCrypt (the other app may keep its own copy of what it shows).
+ */
+internal fun openWithApp(context: android.content.Context, session: Session, path: String, name: String) {
+    val uri = com.qscrypt.app.VaultDocuments.uriOf(context, session.handle, path)
+    val mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase()) ?: "application/octet-stream"
+    var flags = android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+    if (!session.info.readOnly) flags = flags or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+    val view = android.content.Intent(android.content.Intent.ACTION_VIEW).setDataAndType(uri, mime).addFlags(flags)
+    AppState.pickerOpen = true
+    runCatching { context.startActivity(android.content.Intent.createChooser(view, "افتح «$name» بـ").addFlags(flags)) }
+        .onFailure { android.widget.Toast.makeText(context, "لا يوجد على الهاتف تطبيق يفتح هذا النوع.", android.widget.Toast.LENGTH_LONG).show() }
+}
+
+/** The vault as a drive in the phone's Files app; false if this phone has none that opens it. */
+internal fun openInFiles(context: android.content.Context, session: Session): Boolean {
+    val tries = listOf(
+        android.content.Intent(android.content.Intent.ACTION_VIEW).setDataAndType(com.qscrypt.app.VaultDocuments.rootUri(context, session.handle), android.provider.DocumentsContract.Root.MIME_TYPE_ITEM),
+        android.content.Intent(android.content.Intent.ACTION_VIEW).setDataAndType(com.qscrypt.app.VaultDocuments.uriOf(context, session.handle, "/"), android.provider.DocumentsContract.Document.MIME_TYPE_DIR),
+    )
+    for (i in tries) {
+        val ok = runCatching {
+            AppState.pickerOpen = true
+            context.startActivity(i.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION))
+        }.isSuccess
+        if (ok) return true
+    }
+    AppState.pickerOpen = false
+    return false
 }

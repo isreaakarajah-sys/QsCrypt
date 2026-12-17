@@ -555,7 +555,9 @@ fun NewContainerScreen(format: String, usb: UsbTarget? = null) {
                     call.put("protectHidden", true).blob("hiddenPassword", hpw.copyOf()).put("hiddenPim", hiddenPim.toIntOrNull() ?: 0)
                         .blob("hiddenKeyfiles", packKeyfiles(context, hiddenKeyfiles))
                 }
-                call.context()
+                // The first opening of what was just made: a policy may refuse it (offline
+                // only, the phone online), never destroy it.
+                call.context().put("noDestroy", true)
                 if (target != null) call.srcUsb(target).run()
                 else Saf.open(context, uri!!, "rw")?.use { call.srcFile(it.fd).run() } ?: Reply("""{"ok":false,"code":"io","message":"open"}""")
             }
@@ -570,7 +572,11 @@ fun NewContainerScreen(format: String, usb: UsbTarget? = null) {
                 if (fillMode == 1 && !hidden) Fill.schedule(context, session)
                 AppState.replaceTop(Screen.Vault(info.handle))
             } else {
-                message = "تم الإنشاء، لكن تعذّر فتحه الآن: ${opened.error}"
+                message = if (opened.code == "policy" && opened.json.optString("reason") == "online") {
+                    "أُنشئت الحاوية سليمة، لكنها «بلا إنترنت فقط» والهاتف متصل الآن، فلم تُفتح. افصل الواي فاي والبيانات (وضع الطيران) ثم افتحها من «خزناتي»."
+                } else {
+                    "تم الإنشاء، لكن تعذّر فتحه الآن: ${opened.error}"
+                }
                 AppState.replaceTop(Screen.Home)
             }
         }

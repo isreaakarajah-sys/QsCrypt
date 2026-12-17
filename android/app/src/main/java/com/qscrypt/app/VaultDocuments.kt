@@ -36,6 +36,16 @@ class VaultDocuments : DocumentsProvider() {
         private val ROOT_COLUMNS = arrayOf(Root.COLUMN_ROOT_ID, Root.COLUMN_DOCUMENT_ID, Root.COLUMN_TITLE, Root.COLUMN_SUMMARY, Root.COLUMN_FLAGS, Root.COLUMN_ICON, Root.COLUMN_AVAILABLE_BYTES)
         private val DOC_COLUMNS = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED, Document.COLUMN_FLAGS)
 
+        /** A vault file as other apps open it (MobiOffice, a PDF reader...): read
+         *  through this provider, and written back when the vault is not
+         *  read-only. Nothing is decrypted to the phone's storage. */
+        fun uriOf(context: Context, handle: Long, path: String): android.net.Uri =
+            DocumentsContract.buildDocumentUri(authority(context), "$handle|$path")
+
+        /** The vault as a drive in the phone's Files app. */
+        fun rootUri(context: Context, handle: Long): android.net.Uri =
+            DocumentsContract.buildRootUri(authority(context), handle.toString())
+
         /** The vaults or the lock changed: the Files app asks again. */
         fun changed(context: Context) {
             runCatching { context.contentResolver.notifyChange(DocumentsContract.buildRootsUri(authority(context)), null) }
@@ -52,10 +62,13 @@ class VaultDocuments : DocumentsProvider() {
 
     private val auth: String get() = authority(context ?: throw FileNotFoundException("no context"))
 
-    /** The vaults offered now: open, not view-only, with the app unlocked. */
-    private fun vaults(): List<Session> =
-        if (AppState.locked) emptyList()
-        else AppState.sessions.filter { it.info.extra.optJSONObject("policy")?.optBoolean("viewOnly") != true }
+    /** The vaults offered now: open, not view-only, with the app unlocked. Being
+     *  used by another app counts as use: unused vaults close after a while. */
+    private fun vaults(): List<Session> {
+        if (AppState.locked) return emptyList()
+        AppState.touched()
+        return AppState.sessions.filter { it.info.extra.optJSONObject("policy")?.optBoolean("viewOnly") != true }
+    }
 
     private fun split(id: String): Pair<Session, String> {
         val i = id.indexOf('|')

@@ -39,8 +39,9 @@ export async function addSession(handle, props, extra = {}) {
     s.generation0 = g.ok ? g.json.generation : 0;
     C.verifySeal(s, props.usb ? { usb: props.usb } : { path: props.path, carrier: props.carrier });
   }
-  // Its last allowed opening: usable now, destroyed when it is locked.
-  if (props.path && !props.usb && !props.inside && C.countOpening({ ...pol, fileId: pol.fileId })) {
+  // Its last allowed opening: usable now, destroyed when it is locked (the
+  // opening right after making it does not count).
+  if (props.path && !props.usb && !props.inside && !extra.fresh && C.countOpening({ ...pol, fileId: pol.fileId })) {
     s.destroyOnClose = props.path;
     C.toast('هذه آخر مرة تُفتح فيها الحاوية؛ تُتلف عند إقفالها.', 'error');
   }
