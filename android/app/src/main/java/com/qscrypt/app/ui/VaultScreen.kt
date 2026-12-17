@@ -1006,7 +1006,7 @@ private fun isOffice(name: String) = name.substringAfterLast('.', "").lowercase(
  * into the vault when the vault is writable. Nothing is copied to the phone
  * by QsCrypt (the other app may keep its own copy of what it shows).
  */
-internal fun openWithApp(context: android.content.Context, session: Session, path: String, name: String) {
+internal fun openWithApp(context: android.content.Context, session: com.qscrypt.app.Session, path: String, name: String) {
     val uri = com.qscrypt.app.VaultDocuments.uriOf(context, session.handle, path)
     val mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase()) ?: "application/octet-stream"
     var flags = android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
@@ -1018,7 +1018,7 @@ internal fun openWithApp(context: android.content.Context, session: Session, pat
 }
 
 /** The vault as a drive in the phone's Files app; false if this phone has none that opens it. */
-internal fun openInFiles(context: android.content.Context, session: Session): Boolean {
+internal fun openInFiles(context: android.content.Context, session: com.qscrypt.app.Session): Boolean {
     val tries = listOf(
         android.content.Intent(android.content.Intent.ACTION_VIEW).setDataAndType(com.qscrypt.app.VaultDocuments.rootUri(context, session.handle), android.provider.DocumentsContract.Root.MIME_TYPE_ITEM),
         android.content.Intent(android.content.Intent.ACTION_VIEW).setDataAndType(com.qscrypt.app.VaultDocuments.uriOf(context, session.handle, "/"), android.provider.DocumentsContract.Document.MIME_TYPE_DIR),
