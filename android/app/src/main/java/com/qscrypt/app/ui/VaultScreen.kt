@@ -278,6 +278,7 @@ fun VaultScreen(handle: Long, path: String) {
         when {
             e.dir -> AppState.push(Screen.Vault(handle, p))
             Inside.possible(session) && ext(e.name) in Inside.EXTENSIONS -> openAsContainer(dir, e)
+            isDocViewable(e.name) -> AppState.push(Screen.Doc(handle, p, e.name, e.size))
             isImage(e.name) -> AppState.push(Screen.Gallery(handle, dir, e.name))
             isVideo(e.name) || isAudio(e.name) -> AppState.push(Screen.Media(handle, p, e.name, e.size))
             isPdf(e.name) -> AppState.push(Screen.Pdf(handle, p, e.name, e.size))
@@ -995,7 +996,7 @@ private fun FoundRow(f: Found, from: String, onOpen: () -> Unit) {
     }
 }
 
-/** Office documents: opened straight in another app (MobiOffice, Office...). */
+/** Office documents the simple viewer cannot read (old .doc/.xls/.ppt, OpenDocument, RTF): opened straight in another app (MobiOffice, Office...). */
 private val OFFICE = setOf("doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "rtf", "csv")
 
 private fun isOffice(name: String) = name.substringAfterLast('.', "").lowercase() in OFFICE

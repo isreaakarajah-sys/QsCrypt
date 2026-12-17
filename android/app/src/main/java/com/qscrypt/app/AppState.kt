@@ -21,6 +21,9 @@ sealed interface Screen {
     data class Vault(val handle: Long, val path: String = "/") : Screen
     /** Text files. */
     data class Viewer(val handle: Long, val path: String, val name: String, val size: Long) : Screen
+
+    /** Word, Excel, PowerPoint or CSV in the simple viewer. */
+    data class Doc(val handle: Long, val path: String, val name: String, val size: Long) : Screen
     /** Pictures of a folder, swiped one after another, starting at `start`. */
     data class Gallery(val handle: Long, val dir: String, val start: String) : Screen
     /** Video and audio, streamed from the vault. */
@@ -197,6 +200,7 @@ object AppState {
     private fun Screen.usesVault(handle: Long): Boolean = when (this) {
         is Screen.Vault -> this.handle == handle
         is Screen.Viewer -> this.handle == handle
+        is Screen.Doc -> this.handle == handle
         is Screen.Gallery -> this.handle == handle
         is Screen.Media -> this.handle == handle
         is Screen.Pdf -> this.handle == handle

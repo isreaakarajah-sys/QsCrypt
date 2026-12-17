@@ -10,6 +10,7 @@ import { Home, openPaths } from './screens/home.js';
 import { Unlock } from './screens/unlock.js';
 import { Vault, vaultChanged } from './screens/vault.js';
 import { Viewer } from './screens/viewer.js';
+import { DocViewer } from './screens/docviewer.js';
 import { JobsPanel } from './screens/jobs.js';
 import { NewVolume } from './screens/newvol.js';
 import { Drives } from './screens/drives.js';
@@ -24,7 +25,7 @@ import { SecureView } from './screens/secureview.js';
 import { InPlace } from './screens/inplace.js';
 import { DisguiseView } from './screens/disguise.js';
 
-const VIEWS = { Unlock, Vault, Viewer, NewVolume, AttemptsLog, LockSettings, About, Identity, Link, QscEncrypt, QscOpen, Stego, Messages, Bench, BackupView, VaultTools, Camera, Card: CardView, Reply: ReplyView, InPlace, Disguise: DisguiseView };
+const VIEWS = { Unlock, Vault, Viewer, DocViewer, NewVolume, AttemptsLog, LockSettings, About, Identity, Link, QscEncrypt, QscOpen, Stego, Messages, Bench, BackupView, VaultTools, Camera, Card: CardView, Reply: ReplyView, InPlace, Disguise: DisguiseView };
 const TABS = { home: Home, drives: Drives, contacts: Contacts, tools: Tools, settings: Settings };
 const RAIL = [
   ['home', 'vault', 'خزناتي'],

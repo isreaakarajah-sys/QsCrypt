@@ -1874,6 +1874,22 @@ pub async fn mount_open(handle: i64) -> Result<bool, String> {
     .await
 }
 
+/// Opens a file of a mounted vault with the program Windows gives its type
+/// (Word for a .docx…), from the drive: it stays encrypted in the vault, and
+/// what the program saves goes back into it.
+#[tauri::command]
+pub async fn mount_open_file(handle: i64, path: String) -> Result<bool, String> {
+    crate::engine::blocking(move || {
+        let letter = mounts().lock().unwrap_or_else(|e| e.into_inner()).get(&handle).map(|m| m.letter);
+        let rel = path.trim_start_matches('/').replace('/', "\\");
+        match letter {
+            Some(l) if !rel.is_empty() && !rel.split('\\').any(|p| p == "..") => crate::win::shell_open(&format!("{l}:\\{rel}")),
+            _ => false,
+        }
+    })
+    .await
+}
+
 pub fn unmount_handle(handle: i64) {
     let m = mounts().lock().unwrap_or_else(|e| e.into_inner()).remove(&handle);
     if let Some(m) = m {

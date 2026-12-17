@@ -13,6 +13,7 @@
 mod api;
 mod api2;
 mod api3;
+mod docview;
 /// Files opened by the desktop app, addressed like Android descriptors.
 pub mod hostfd;
 mod pepper;

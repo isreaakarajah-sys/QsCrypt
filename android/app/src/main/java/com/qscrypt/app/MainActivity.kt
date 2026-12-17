@@ -47,6 +47,7 @@ import com.qscrypt.app.ui.PhoneCategoryScreen
 import com.qscrypt.app.ui.PhoneDirScreen
 import com.qscrypt.app.ui.PhoneScreen
 import com.qscrypt.app.ui.DiagScreen
+import com.qscrypt.app.ui.DocScreen
 import com.qscrypt.app.ui.Centered
 import com.qscrypt.app.ui.ContactsScreen
 import com.qscrypt.app.ui.DrivesScreen
@@ -249,7 +250,7 @@ private fun Router() {
     }
     key(screen) {
         // Viewers use the whole screen; everything else keeps a comfortable width on tablets.
-        val fullScreen = screen is Screen.Viewer || screen is Screen.Gallery || screen is Screen.Media || screen is Screen.Pdf || screen is Screen.Camera
+        val fullScreen = screen is Screen.Viewer || screen is Screen.Doc || screen is Screen.Gallery || screen is Screen.Media || screen is Screen.Pdf || screen is Screen.Camera
         if (fullScreen) Screens(screen) else Centered { Screens(screen) }
     }
     AttemptsReport()
@@ -274,6 +275,7 @@ private fun Screens(screen: Screen) {
             is Screen.InPlace -> com.qscrypt.app.ui.InPlaceScreen(screen.target)
             is Screen.Vault -> VaultScreen(screen.handle, screen.path)
             is Screen.Viewer -> ViewerScreen(screen.handle, screen.path, screen.name, screen.size)
+            is Screen.Doc -> DocScreen(screen.handle, screen.path, screen.name, screen.size)
             is Screen.Gallery -> GalleryScreen(screen.handle, screen.dir, screen.start)
             is Screen.Media -> MediaScreen(screen.handle, screen.path, screen.name, screen.size)
             is Screen.Pdf -> PdfScreen(screen.handle, screen.path, screen.name, screen.size)

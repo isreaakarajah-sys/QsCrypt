@@ -198,9 +198,13 @@ export function kindOf(name, dir) {
   if (['zip', 'rar', '7z', 'tar', 'gz', 'xz', 'bz2', 'iso'].includes(e)) return 'zip';
   if (e === 'qsc') return 'qsc';
   if (CONTAINERS.includes(e)) return 'vault';
-  if (['doc', 'docx', 'odt', 'rtf', 'xls', 'xlsx', 'ods', 'ppt', 'pptx', 'odp'].includes(e)) return 'doc';
+  if (['doc', 'docx', 'docm', 'dotx', 'odt', 'rtf', 'xls', 'xlsx', 'xlsm', 'xltx', 'ods', 'ppt', 'pptx', 'pptm', 'ppsx', 'potx', 'odp', 'tsv'].includes(e)) return 'doc';
   return 'file';
 }
+
+/** What the simple document viewer reads (old .doc/.xls/.ppt go to their programs). */
+export const DOCS = ['docx', 'docm', 'dotx', 'dotm', 'xlsx', 'xlsm', 'xltx', 'xltm', 'pptx', 'pptm', 'ppsx', 'ppsm', 'potx', 'csv', 'tsv'];
+export const canViewDoc = (name) => DOCS.includes(ext(name));
 
 export const ICON = { dir: 'i-folder', img: 'i-image', vid: 'i-video', aud: 'i-music', pdf: 'i-doc', txt: 'i-doc', zip: 'i-archive', qsc: 'i-shield', vault: 'i-vault', doc: 'i-doc', file: 'i-file' };
 
@@ -289,6 +293,15 @@ export class Call {
 /** Calls through the qs scheme: big bodies without the JSON IPC. */
 export function qsUrl(path) { return `http://qs.localhost/${S.info.token}/${path}`; }
 export function vaultUrl(handle, path) { return qsUrl(`v/${handle}/${encodeURIComponent(path)}`); }
+
+/** A bytes-answering call with a big body (its last blob), through the qs scheme. */
+export async function callBytesWithBody(method, args, body) {
+  const head = encodeURIComponent(JSON.stringify({ method, args: JSON.stringify(args), blobs: [], files: [], job: null }));
+  try {
+    const r = await fetch(qsUrl('bytes'), { method: 'POST', headers: { 'x-call': head }, body });
+    return new Uint8Array(await r.arrayBuffer());
+  } catch { return null; }
+}
 
 export async function callWithBody(method, args, body, blobs = []) {
   const head = encodeURIComponent(JSON.stringify({ method, args: JSON.stringify(args), blobs: blobs.map((b) => Array.from(b)), files: [], job: null }));

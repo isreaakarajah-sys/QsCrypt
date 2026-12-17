@@ -199,6 +199,7 @@ pub fn call_bytes(method: &str, c: &Call) -> Option<Vec<u8>> {
         "backup.open" => backup_open(c).ok(),
         "pair.key" => pair_key(c).ok(),
         "card.key" => card_key(c).ok(),
+        "doc.view" => Some(crate::docview::call(c)),
         _ => None,
     }
 }

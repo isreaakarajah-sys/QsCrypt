@@ -214,10 +214,17 @@ export function pasteInto(clip, s, destDir) {
   }, { kind: 'copy' });
 }
 
-/** Opens the vault as a drive letter (Dokany), then in Explorer. */
-export async function mountSession(s) {
+/** Opens the drive of a mounted vault in Explorer, or one of its files with its program. */
+async function openMounted(s, openPath) {
+  if (!openPath) { invoke('mount_open', { handle: s.handle }); return; }
+  const ok = await invoke('mount_open_file', { handle: s.handle, path: openPath }).catch(() => false);
+  if (!ok) C.fail(`لا يوجد على هذا الحاسوب برنامج يفتح «${C.baseName(openPath)}». يمكنك فتحه من القرص ${s.mount} بالبرنامج الذي تختاره.`);
+}
+
+/** Opens the vault as a drive letter (Dokany), then in Explorer (or `openPath`, a file of it, with its program). */
+export async function mountSession(s, { openPath = null } = {}) {
   if (C.isViewOnly(s)) { C.fail('هذه الخزنة «عرض فقط»: لا تُركَّب كقرص.'); return; }
-  if (s.mount) { invoke('mount_open', { handle: s.handle }); return; }
+  if (s.mount) { openMounted(s, openPath); return; }
   const st = await invoke('mount_status');
   if (!st.available) {
     const ok = await C.ask('تركيب كقرص', 'لفتح الخزنة كقرص في «هذا الكمبيوتر» يلزم تثبيت Dokany مرة واحدة على هذا الجهاز (برنامج مجاني مفتوح المصدر). ستجد DokanSetup.exe بجانب QsCrypt.exe. بعد التثبيت أعد تشغيل QsCrypt.', 'حسناً', { cancel: 'لاحقاً', icon: 'hdd' });
@@ -240,7 +247,7 @@ export async function mountSession(s) {
     s.mount = letter;
     const sec = (Date.now() - t0) / 1000;
     C.toast(`الخزنة متاحة الآن كقرص ${letter}` + (sec >= 2 ? ` (خلال ${sec.toFixed(1)} ث)` : ''), 'ok');
-    invoke('mount_open', { handle: s.handle });
+    openMounted(s, openPath);
   } catch (e) { C.fail(C.hostError(e)); } finally { s.mounting = false; }
 }
 
@@ -351,6 +358,7 @@ export const Vault = {
 
     async function openItem(e) {
       if (e.dir) { cd(full(e)); return; }
+      if (C.canViewDoc(e.name)) { C.go('DocViewer', { handle: props.handle, path: full(e), title: e.name, size: e.size }); return; }
       const k = C.kindOf(e.name, false);
       if (['img', 'vid', 'aud', 'pdf', 'txt'].includes(k)) {
         const list = sorted.value.filter((x) => !x.dir && C.kindOf(x.name) === k).map((x) => ({ name: x.name, path: full(x), size: x.size, mtime: x.mtime }));
@@ -361,16 +369,17 @@ export const Vault = {
         C.go('Unlock', { inside: { handle: props.handle, path: full(e), title: s.value.title, key: s.value.key }, title: e.name, size: e.size });
         return;
       }
+      if (C.isViewOnly(s.value)) { C.fail('هذا النوع لا يُعرض داخل QsCrypt، والخزنة «عرض فقط» فلا يُفتح ببرنامج آخر.'); return; }
       const v = await C.dialog({
         title: `«${e.name}»`, icon: 'file',
-        text: 'لا يعرضه QsCrypt داخلياً. لفتحه ببرنامجه يمكنك تركيب الخزنة كقرص (الأفضل: يبقى مشفّراً على القرص)، أو حفظ نسخة غير مشفّرة على هذا الحاسوب.',
+        text: k === 'doc'
+          ? 'العارض البسيط في QsCrypt يقرأ Word وExcel وPowerPoint بصيغها الحديثة (docx وxlsx وpptx) وCSV، وهذا الملف بصيغة أخرى. افتحه ببرنامجه من الخزنة كقرص (يبقى مشفّراً على القرص)، أو احفظ نسخة غير مشفّرة.'
+          : 'لا يعرضه QsCrypt داخلياً. افتحه ببرنامجه من الخزنة كقرص (الأفضل: يبقى مشفّراً على القرص)، أو احفظ نسخة غير مشفّرة على هذا الحاسوب.',
         vertical: true,
-        buttons: [{ label: s.value.mount ? `افتحه من القرص ${s.value.mount}` : 'ركّب الخزنة كقرص', value: 'mount', kind: 'primary', icon: 'hdd' }, { label: 'احفظ نسخة على الحاسوب…', value: 'save', kind: 'secondary', icon: 'download' }, { label: 'إلغاء', value: null, kind: 'ghost' }],
+        buttons: [{ label: s.value.mount ? `افتحه ببرنامجه من القرص ${s.value.mount}` : 'ركّب الخزنة كقرص وافتحه ببرنامجه', value: 'mount', kind: 'primary', icon: 'open' }, { label: 'احفظ نسخة على الحاسوب…', value: 'save', kind: 'secondary', icon: 'download' }, { label: 'إلغاء', value: null, kind: 'ghost' }],
       });
-      if (v === 'mount') {
-        if (!s.value.mount) await mountSession(s.value);
-        else invoke('mount_open', { handle: props.handle });
-      } else if (v === 'save') saveOne(e);
+      if (v === 'mount') mountSession(s.value, { openPath: full(e) });
+      else if (v === 'save') saveOne(e);
     }
 
     async function addFiles() {
@@ -458,6 +467,7 @@ export const Vault = {
       const ro = s.value.info.readOnly;
       openMenu(ev, [
         !many && { label: e.dir ? 'فتح' : 'عرض', icon: e.dir ? 'folder' : 'eye', action: () => openItem(e) },
+        !many && !e.dir && !C.isViewOnly(s.value) && { label: 'افتح ببرنامجه (من القرص)', icon: 'open', action: () => mountSession(s.value, { openPath: full(e) }) },
         { label: 'حفظ نسخة على الحاسوب…', icon: 'download', action: saveSelected },
         { sep: true },
         { label: 'نسخ', icon: 'copy', hint: 'Ctrl+C', action: () => copy('copy') },

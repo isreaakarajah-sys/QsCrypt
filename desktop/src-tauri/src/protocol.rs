@@ -83,6 +83,7 @@ fn route(req: &Request<Vec<u8>>) -> Reply {
         },
         ("GET", "v") => vault_file(req, rest),
         ("POST", "call") => call(req),
+        ("POST", "bytes") => bytes(req),
         ("POST", "write") => write(req),
         ("POST", "stego-hide") => stego_hide(req),
         ("POST", "stego-reveal") => stego_reveal(req),
@@ -225,6 +226,26 @@ fn call(req: &Request<Vec<u8>>) -> Reply {
         Ok(s) => json(s),
         Err(e) => json(format!("{{\"ro\":[],\"reply\":{}}}", qscrypt_ffi::err_json("io", &e))),
     }
+}
+
+/// An engine call that answers bytes, its last blob the body (a view-only
+/// document shown from memory: `doc.view`).
+fn bytes(req: &Request<Vec<u8>>) -> Reply {
+    let Some(head) = header(req, "x-call") else {
+        return text(400, "missing x-call");
+    };
+    let head: CallHead = match serde_json::from_str(&head) {
+        Ok(h) => h,
+        Err(e) => return text(400, &e.to_string()),
+    };
+    let mut blobs: Vec<qscrypt_core::util::Secret> = head.blobs.iter().map(|b| qscrypt_core::util::Secret::from_slice(b)).collect();
+    blobs.push(qscrypt_core::util::Secret::from_slice(req.body()));
+    let opened = match crate::engine::open_files(&head.files) {
+        Ok(o) => o,
+        Err(e) => return text(400, &e),
+    };
+    let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| qscrypt_ffi::call_bytes(&head.method, &head.args, &blobs, &opened.fds))).ok().flatten();
+    reply(200, "application/octet-stream", out.unwrap_or_default(), &[])
 }
 
 fn write(req: &Request<Vec<u8>>) -> Reply {

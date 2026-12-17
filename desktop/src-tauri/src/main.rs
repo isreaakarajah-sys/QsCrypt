@@ -64,6 +64,11 @@ mod mount {
         Ok(false)
     }
     #[tauri::command]
+    pub async fn mount_open_file(handle: i64, path: String) -> Result<bool, String> {
+        let _ = (handle, path);
+        Ok(false)
+    }
+    #[tauri::command]
     pub async fn mount_notify(handle: i64, path: String, dir: bool, kind: String, from: Option<String>) -> Result<(), String> {
         let _ = (handle, path, dir, kind, from);
         Ok(())
@@ -328,6 +333,7 @@ fn run(elevated_restart: bool) {
             mount::mount_vault,
             mount::unmount_vault,
             mount::mount_open,
+            mount::mount_open_file,
             mount::mount_notify,
         ])
         .build(tauri::generate_context!())
